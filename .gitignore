@@ -1,0 +1,38 @@
+# Môi trường và tệp sinh bởi Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+/.coverage
+/build/
+/dist/
+
+# Thiết lập riêng trên máy
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Dữ liệu VLSP và kết quả chạy
+/data/**
+!/data/raw/
+!/data/processed/
+!/data/annotations/
+!/data/*/.gitkeep
+/outputs/*
+!/outputs/.gitkeep
+
+# Trọng số mô hình và log
+/models/
+/checkpoints/
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.log
