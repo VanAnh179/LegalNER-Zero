@@ -71,9 +71,9 @@ Nhóm chọn một cấu hình NER trên tập phát triển cho phần ứng d�
 
 | Mốc | Vanh | Linh Khánh | Trang |
 |---|---|---|---|
-| **19–25/11** | Chạy thử Otter, chốt cách lấy ngữ cảnh. | Lấy mẫu, viết hướng dẫn và gán nhãn thử. | Kiểm tra ghép đoạn và thử `HY_TERMS` trên tập phát triển. |
-| **26/11–02/12** | Hoàn thiện A, B và script chấm NER. | Gán nhãn tập đích, gán chéo cùng Trang. | Làm bước đối chiếu, dịch lại và lọc bản sửa. |
-| **03–09/12** | Khóa cấu hình, chạy A và B trên hai miền đích. | Kiểm tra bảng điểm NER và phân tích lỗi theo miền. | Rà 20 đoạn trước và sau sửa, tổng hợp lỗi mới. |
+| **19–25/11** | Chạy thử Otter, triển khai A và B, chốt cấu hình cùng nhóm. | Chốt quy tắc nhãn, xử lý bất đồng, viết bộ chấm và phân tích lỗi pilot. | Lấy mẫu, gán nhãn lượt đầu cho 40 đoạn và chạy pilot theo cấu hình đã chốt. |
+| **26/11–02/12** | Chuẩn bị chạy hai miền đích theo quyết định sau pilot. | Rà chất lượng nhãn tập đích và kiểm bộ chấm. | Chuẩn bị và gán nhãn tập đích theo hướng dẫn. |
+| **03–09/12** | Chạy A và B trên hai miền đích. | Phân tích F1 và lỗi theo miền, theo loại thực thể. | Tổng hợp log và chuẩn bị mẫu dịch trước và sau sửa cho demo. |
 | **10–16/12** | Đóng gói mã, cấu hình và lệnh chạy lại. | Chốt bảng kết quả, ví dụ lỗi và báo cáo. | Chốt demo trước và sau sửa, cả nhóm rà trước khi nộp. |
 
 **Bàn giao ngày 16/12.** Bộ nhãn kiểm tra, mã tái lập A và B, bảng điểm zero-shot theo miền và demo dịch lại đoạn có lỗi thực thể.
