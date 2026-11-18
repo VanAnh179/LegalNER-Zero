@@ -19,6 +19,11 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Tài liệu nội bộ của nhóm
+/docs/private/
+/docs/Ban-giao.md
+/docs/LegalNER-Zero-De-cuong.md
+
 # Dữ liệu VLSP và kết quả chạy
 /data/**
 !/data/raw/
