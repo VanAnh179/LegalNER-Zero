@@ -1,4 +1,31 @@
-# Môi trường và tệp sinh bởi Python
+# Mặc định: bỏ qua mọi thứ ở thư mục gốc, chỉ cho phép các mục liệt kê bên dưới.
+/*
+
+# Mã và cấu hình dự án
+!/.gitignore
+!/pyproject.toml
+!/requirements.txt
+!/src/
+!/tests/
+!/configs/
+!/scripts/
+
+# Mọi tệp Markdown ở bất kỳ thư mục nào đều không được push
+*.md
+
+# Dữ liệu và kết quả chạy: chỉ giữ tệp .gitkeep giữ chỗ thư mục
+!/data/
+/data/*
+!/data/raw/
+!/data/processed/
+!/data/annotations/
+/data/*/*
+!/data/*/.gitkeep
+!/outputs/
+/outputs/*
+!/outputs/.gitkeep
+
+# Tệp sinh ra ở bất kỳ thư mục con nào
 .venv/
 venv/
 __pycache__/
@@ -7,35 +34,12 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-/.coverage
-/build/
-/dist/
-
-# Thiết lập riêng trên máy
 .env
 .env.*
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Tài liệu nội bộ của nhóm
-/docs/private/
-/docs/Ban-giao.md
-/docs/LegalNER-Zero-De-cuong.md
-
-# Dữ liệu VLSP và kết quả chạy
-/data/**
-!/data/raw/
-!/data/processed/
-!/data/annotations/
-!/data/*/.gitkeep
-/outputs/*
-!/outputs/.gitkeep
-
-# Trọng số mô hình và log
-/models/
-/checkpoints/
 *.safetensors
 *.pt
 *.pth
