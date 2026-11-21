@@ -1,0 +1,17 @@
+{
+  "checkpoint": "whoisjones/otter-cross-mmbert",
+  "revision": "8729188e4f5fc7948d0e9dfd7d7e6d36c2e7270d",
+  "labels": {
+    "tên cơ quan hoặc tổ chức": "CO_QUAN",
+    "văn bản pháp luật được dẫn chiếu": "VAN_BAN"
+  },
+  "threshold": 0.5,
+  "heading_ends": {
+    "So_huu_tri_tue/173:SEG_000988": 65,
+    "So_huu_tri_tue/35:SEG_000148": 25,
+    "So_huu_tri_tue/79:SEG_000046": 37,
+    "So_huu_tri_tue/79:SEG_000212": 50,
+    "So_huu_tri_tue/79:SEG_000314": 47,
+    "So_huu_tri_tue/79:SEG_000318": 48
+  }
+}

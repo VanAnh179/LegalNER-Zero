@@ -1,4 +1,8 @@
-# Mã dự án và môi trường suy luận Otter
+# Mã dự án và môi trường suy luận Otter cho A–B
 -e .
 torch>=2.6,<3
-transformers>=5,<6
+transformers==5.22.0
+huggingface-hub==1.33.0
+
+# CLI gửi và tải kết quả Kaggle
+kaggle==2.2.5
