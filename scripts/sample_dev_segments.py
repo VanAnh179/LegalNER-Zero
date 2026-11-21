@@ -57,18 +57,26 @@ HARD_NEG_QUOTA = {
 MIN_CHARS, MAX_CHARS = 30, 800
 MAX_PREAMBLE_PER_DOC = 2
 
-# Segments already shown as worked examples in the labeling guide (Quy tắc gán
-# nhãn). Their labels are visible to annotators, so they are not independent.
-GUIDE_SEGMENTS = {
+# Keep the original pre-shuffle exclusions to reproduce the published sample.
+INITIAL_GUIDE_SEGMENTS = {
     "So_huu_tri_tue/35:SEG_000004",
     "So_huu_tri_tue/35:SEG_000012",
     "So_huu_tri_tue/173:SEG_000152",
     "So_huu_tri_tue/173:SEG_000346",
 }
+# Exclude all worked examples when selecting rows, including later T01 examples.
+GUIDE_SEGMENTS = INITIAL_GUIDE_SEGMENTS | {
+    "So_huu_tri_tue/79:SEG_000008",
+    "So_huu_tri_tue/173:SEG_000114",
+}
 
-# Garbled letterhead (state name interleaved with the national motto): the labeling
-# guide has no rule for it, so it stays out of the double-annotation subset.
-DOUBLE_EXCLUDE = {"So_huu_tri_tue/35:SEG_000000"}
+# The garbled letterhead was already omitted before drawing the published subset.
+GARBLED_LETTERHEAD = "So_huu_tri_tue/35:SEG_000000"
+DOUBLE_EXCLUDE = {
+    GARBLED_LETTERHEAD,
+    "So_huu_tri_tue/173:SEG_001008",  # Unnumbered historical regulations.
+    "So_huu_tri_tue/79:SEG_000056",  # Units within a program.
+}
 
 CAP = r"[A-ZÀ-ỸĐ]"
 # Rough cues for "may contain an entity". They only decide where to sample
@@ -118,14 +126,21 @@ def cues(text: str) -> dict:
 
 def load(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+        rows = [json.loads(line) for line in f if line.strip()]
+    if {row["sample_id"] for row in rows} != DOC_QUOTA.keys() or any(
+        (row["split"], row["domain"]) != ("dev", "So_huu_tri_tue") for row in rows
+    ):
+        raise ValueError("Expected the four Intellectual-Property documents from vlsp_clean/dev_segments.jsonl")
+    if len({row["segment_id"] for row in rows}) != len(rows):
+        raise ValueError("Duplicate segment_id in the dev input")
+    return rows
 
 
 def eligible(row: dict) -> bool:
     return (
         row["kind"] in ("body", "list")
         and MIN_CHARS <= len(row["text"]) <= MAX_CHARS
-        and row["segment_id"] not in GUIDE_SEGMENTS
+        and row["segment_id"] not in INITIAL_GUIDE_SEGMENTS
     )
 
 
@@ -142,6 +157,8 @@ def pick(candidates: list[dict], n: int, chosen: list[dict], rng: random.Random,
     while len(out) < n and pool:
         pool.sort(key=lambda r: per_section[r["section_id"]])  # stable: keeps shuffled order inside ties
         row = pool.pop(0)
+        if row["segment_id"] in GUIDE_SEGMENTS:
+            continue
         if is_preamble(row):
             if doc_preamble >= MAX_PREAMBLE_PER_DOC:
                 continue
@@ -196,12 +213,15 @@ def choose_double(sample: list[dict], rng: random.Random) -> set[str]:
     """Pick 10 segments for double annotation with coverage constraints."""
     ids_by_doc: dict[str, list[dict]] = defaultdict(list)
     for r in sample:
-        if r["segment_id"] not in DOUBLE_EXCLUDE:
+        if r["segment_id"] != GARBLED_LETTERHEAD:
             ids_by_doc[r["sample_id"]].append(r)
     for _ in range(50000):
         picked: list[dict] = []
         for doc, k in DOUBLE_QUOTA.items():
             picked += rng.sample(ids_by_doc[doc], k)
+        picked_ids = {r["segment_id"] for r in picked}
+        if DOUBLE_EXCLUDE & picked_ids:
+            continue
         n_vb = sum(r["van_ban_cue"] for r in picked)
         n_cq = sum(r["co_quan_cue"] for r in picked)
         neg = [r for r in picked if r["stratum"].endswith("negative")]
@@ -216,7 +236,7 @@ def choose_double(sample: list[dict], rng: random.Random) -> set[str]:
             and sum(is_preamble(r) for r in picked) <= 2
         )
         if ok:
-            return {r["segment_id"] for r in picked}
+            return picked_ids
     raise RuntimeError("no valid double-annotation subset found")
 
 
