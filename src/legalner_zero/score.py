@@ -24,14 +24,21 @@ def read_entities(path: Path) -> dict[str, set[tuple[int, int, str]]]:
             where = f"{path.name}:{number}"
             try:
                 row = json.loads(line)
-                segment_id = row["segment_id"]
-                entities = row["entities"]
-            except (json.JSONDecodeError, KeyError, TypeError) as error:
-                raise ValueError(f"{where}: need segment_id and entities ({error})") from error
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{where}: invalid JSON ({error.msg})") from error
+            if not isinstance(row, dict):
+                raise ValueError(f"{where}: expected a JSON object")
+            segment_id, entities = row.get("segment_id"), row.get("entities")
+            if not isinstance(segment_id, str) or not segment_id.strip():
+                raise ValueError(f"{where}: segment_id must be a non-empty string")
+            if not isinstance(entities, list):
+                raise ValueError(f"{where}: entities must be a JSON array in {segment_id}")
             if segment_id in segments:
                 raise ValueError(f"{where}: duplicate segment_id {segment_id}")
             spans = set()
             for entity in entities:
+                if not isinstance(entity, dict):
+                    raise ValueError(f"{where}: each entity must be a JSON object in {segment_id}")
                 start, end, label = entity.get("start"), entity.get("end"), entity.get("label")
                 if label not in LABELS:
                     raise ValueError(f"{where}: unknown label {label!r} in {segment_id}")

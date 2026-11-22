@@ -34,7 +34,7 @@ class ScoreTest(unittest.TestCase):
 
     def test_wrong_start_or_end_is_both_false_positive_and_false_negative(self):
         gold = {"s1": {(10, 20, CQ)}, "s2": {(10, 20, CQ)}, "s3": {(10, 20, CQ)}}
-        pred = {"s1": {(11, 20, CQ)}, "s2": {(10, 19, CQ)}, "s3": {(10, 25, CQ)}}
+        pred = {"s1": {(11, 20, CQ)}, "s2": {(10, 19, CQ)}, "s3": {(9, 25, CQ)}}
         results = score(gold, pred)
 
         self.assertEqual(counts(results, CQ), (0, 3, 3))
@@ -115,8 +115,15 @@ class ReadEntitiesTest(unittest.TestCase):
 
         self.assertEqual(segments, {"s1": {(2, 9, CQ)}, "s2": set()})
 
-    def test_rejects_unknown_label_bad_range_and_duplicate_segment(self):
+    def test_rejects_invalid_jsonl_rows(self):
         bad_inputs = [
+            [None],
+            [{"segment_id": None, "entities": []}],
+            [{"segment_id": 123, "entities": []}],
+            [{"segment_id": " ", "entities": []}],
+            [{"segment_id": "s1", "entities": {}}],
+            [{"segment_id": "s1", "entities": None}],
+            [{"segment_id": "s1", "entities": [None]}],
             [{"segment_id": "s1", "entities": [{"start": 0, "end": 5, "label": "PER"}]}],
             [{"segment_id": "s1", "entities": [{"start": 5, "end": 5, "label": CQ}]}],
             [{"segment_id": "s1", "entities": [{"start": -1, "end": 5, "label": CQ}]}],
@@ -161,6 +168,15 @@ class CommandTest(unittest.TestCase):
 
         self.assertEqual((code, out), (1, ""))
         self.assertIn("segment_id mismatch", err)
+
+    def test_reports_malformed_entity_with_file_and_line(self):
+        code, out, err = self.run_command(
+            [{"segment_id": "s1", "entities": []}],
+            [{"segment_id": "s1", "entities": [None]}],
+        )
+
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("pred.jsonl:1: each entity must be a JSON object", err)
 
 
 if __name__ == "__main__":
