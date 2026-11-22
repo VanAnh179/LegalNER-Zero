@@ -36,6 +36,8 @@ __pycache__/
 .mypy_cache/
 .env
 .env.*
+kaggle.json
+kernel-metadata.json
 .idea/
 .vscode/
 .DS_Store
