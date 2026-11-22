@@ -21,6 +21,11 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(edge_sentence("Câu trước. Khoản tiếp theo:", first=False), "")
         self.assertEqual(edge_sentence("a) Nêu một trường hợp;", first=True), "")
 
+    def test_lowercase_clause_letter_ends_a_sentence_but_initial_does_not(self):
+        self.assertEqual(edge_sentence("Xem điểm a. Việc này phải làm.", first=True), "Xem điểm a.")
+        self.assertEqual(edge_sentence("Mở đầu. Xem khoản b. Hết.", first=False), "Hết.")
+        self.assertEqual(edge_sentence("Ông Nguyễn Văn A. đã ký. Xong.", first=True), "Ông Nguyễn Văn A. đã ký.")
+
     def test_full_source_neighbors_and_heading_override_keep_target_exact(self):
         heading = "Điều 1. Tên điều 1. Phần thân đã gộp."
         before = source_row("before", "Câu đầu. Câu sát bên trái.", 0, heading=heading)

@@ -10,7 +10,7 @@ from .structure import LEGAL_HEADING
 
 SENTENCE_END = re.compile(r"(?P<mark>[.!?…]+)[\"'”’»\)\]]*(?=\s|$)")
 LIST_NUMBER = re.compile(r"(?:\d+|[a-zđ])", re.I)
-ABBREVIATION = re.compile(r"\b(?:TP|Q|P|TS|ThS|GS|PGS|BS|No|v\.v|[A-ZĐ])$", re.I)
+ABBREVIATION = re.compile(r"\b(?:TP|TS|ThS|GS|PGS|BS|No|v\.v|(?-i:[A-ZĐ]))$", re.I)
 CONTEXT_KINDS = {"body", "list"}
 
 
