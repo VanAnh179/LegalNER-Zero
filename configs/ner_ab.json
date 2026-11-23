@@ -2,7 +2,7 @@
   "checkpoint": "whoisjones/otter-cross-mmbert",
   "revision": "8729188e4f5fc7948d0e9dfd7d7e6d36c2e7270d",
   "labels": {
-    "tên cơ quan hoặc tổ chức": "CO_QUAN",
+    "government agency or official organization": "CO_QUAN",
     "văn bản pháp luật được dẫn chiếu": "VAN_BAN"
   },
   "threshold": 0.5,
