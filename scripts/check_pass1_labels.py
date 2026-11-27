@@ -5,7 +5,11 @@ The label file has one row per sampled segment:
 "needs_decision", "note"}. Checks: the same segment IDs in the same order as the
 sample, the expected number of segments per domain, spans that reproduce
 `text[start:end]`, no overlaps, no stray edge characters, and consistent
-`status`, `needs_decision` and `note`. Exit code 0 means every check passed;
+`status`, `needs_decision` and `note` (a flagged row must be `pending_decision`
+and carry a note, and the reverse; this is the T15 convention, the T04 dev
+labels keep six flagged rows at `done` and fail it). With `--double`, the double-annotation
+segments (`double_annotate` in the sample) live in their own file and `--labels`
+must hold exactly the other segments. Exit code 0 means every check passed;
 exit code 1 prints the failures.
 """
 
@@ -24,8 +28,19 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").split("\n") if line.strip()]
 
 
+def check_quota(sample: list[dict], per_domain: int | None) -> list[str]:
+    if per_domain is None:
+        return []
+    domains = Counter(row["domain"] for row in sample)
+    return [
+        f"sample has {count} segments in {domain}, expected {per_domain}"
+        for domain, count in sorted(domains.items())
+        if count != per_domain
+    ]
+
+
 def check_labels(rows: list[dict], sample: list[dict], per_domain: int | None) -> list[str]:
-    errors = []
+    errors = check_quota(sample, per_domain)
     ids = [row.get("segment_id") for row in rows]
     expected = [row["segment_id"] for row in sample]
     if len(set(ids)) != len(ids):
@@ -34,12 +49,6 @@ def check_labels(rows: list[dict], sample: list[dict], per_domain: int | None) -
         errors.append(f"segment_id mismatch, missing {sorted(set(expected) - set(ids))[:3]}, extra {sorted(set(ids) - set(expected))[:3]}")
     elif ids != expected:
         errors.append("segment_id order differs from the sample file")
-
-    domains = Counter(row["domain"] for row in sample)
-    if per_domain is not None:
-        for domain, count in sorted(domains.items()):
-            if count != per_domain:
-                errors.append(f"sample has {count} segments in {domain}, expected {per_domain}")
 
     text_of = {row["segment_id"]: row["text"] for row in sample}
     for row in rows:
@@ -52,10 +61,13 @@ def check_labels(rows: list[dict], sample: list[dict], per_domain: int | None) -
         flagged = row.get("needs_decision")
         if not isinstance(flagged, bool):
             errors.append(f"{segment_id}: needs_decision must be a boolean")
-        elif row.get("status") == "pending_decision" and not flagged:
-            errors.append(f"{segment_id}: pending_decision requires needs_decision")
-        elif flagged and not str(row.get("note", "")).strip():
-            errors.append(f"{segment_id}: needs_decision requires a note")
+        else:
+            if row.get("status") == "pending_decision" and not flagged:
+                errors.append(f"{segment_id}: pending_decision requires needs_decision")
+            if flagged and row.get("status") != "pending_decision":
+                errors.append(f"{segment_id}: needs_decision requires status pending_decision")
+            if flagged and not str(row.get("note", "")).strip():
+                errors.append(f"{segment_id}: needs_decision requires a note")
         entities = row.get("entities")
         if not isinstance(entities, list):
             errors.append(f"{segment_id}: entities must be a list")
@@ -101,14 +113,28 @@ def summarize(rows: list[dict], sample: list[dict]) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--labels", type=Path, required=True)
+    parser.add_argument("--double", type=Path, help="separate label file for the double-annotation segments")
     parser.add_argument("--sample", type=Path, default=Path("data/annotations/test_sample_120.jsonl"))
     parser.add_argument("--per-domain", type=int, default=60, help="expected segments per domain; 0 disables the check")
     args = parser.parse_args()
 
-    rows, sample = read_jsonl(args.labels), read_jsonl(args.sample)
-    errors = check_labels(rows, sample, args.per_domain or None)
-    for line in summarize(rows, sample):
-        print(line)
+    sample = read_jsonl(args.sample)
+    if args.double:
+        parts = [
+            (args.labels, [segment for segment in sample if not segment.get("double_annotate")]),
+            (args.double, [segment for segment in sample if segment.get("double_annotate")]),
+        ]
+        errors = check_quota(sample, args.per_domain or None)
+        per_domain = None
+    else:
+        parts = [(args.labels, sample)]
+        errors = []
+        per_domain = args.per_domain or None
+    for path, expected in parts:
+        rows = read_jsonl(path)
+        errors += [f"{path.name}: {error}" for error in check_labels(rows, expected, per_domain)]
+        for line in summarize(rows, sample):
+            print(f"{path.name} | {line}")
     if errors:
         print(f"FAILED: {len(errors)} problem(s)")
         for error in errors:
