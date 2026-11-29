@@ -133,6 +133,13 @@ class SplitFilesTest(unittest.TestCase):
         code, out = self.run_main(main_rows, double_rows, per_domain="2", sample=sample)
         self.assertEqual(code, 0, out)
 
+    def test_malformed_rows_are_reported_not_crashed(self):
+        bad_double = [{"segment_id": "B/2:SEG_1", "status": "done", "needs_decision": False, "note": ""}]
+        code, out = self.run_main([row("A/1:SEG_1", ["not an entity"])], bad_double)
+        self.assertEqual(code, 1)
+        self.assertIn("main.jsonl: A/1:SEG_1: entity must be an object", out)
+        self.assertIn("double.jsonl: B/2:SEG_1: entities must be a list", out)
+
     def test_domain_quota_is_checked_across_both_files(self):
         code, out = self.run_main(GOOD[:1], GOOD[1:], per_domain="2")
         self.assertEqual(code, 1)

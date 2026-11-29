@@ -74,6 +74,9 @@ def check_labels(rows: list[dict], sample: list[dict], per_domain: int | None) -
             continue
         taken = []
         for entity in entities:
+            if not isinstance(entity, dict):
+                errors.append(f"{segment_id}: entity must be an object, got {entity!r}")
+                continue
             start, end = entity.get("start"), entity.get("end")
             where = f"{segment_id} [{start}, {end})"
             if entity.get("label") not in LABELS:
@@ -97,12 +100,15 @@ def summarize(rows: list[dict], sample: list[dict]) -> list[str]:
     entities, segments, empty = Counter(), Counter(), Counter()
     flagged = Counter()
     for row in rows:
-        domain = domain_of.get(row["segment_id"], "?")
+        # Malformed rows are reported by check_labels; count what can be counted.
+        domain = domain_of.get(row.get("segment_id"), "?")
+        row_entities = row.get("entities")
+        row_entities = [e for e in row_entities if isinstance(e, dict)] if isinstance(row_entities, list) else []
         segments[domain] += 1
-        empty[domain] += not row["entities"]
+        empty[domain] += not row_entities
         flagged[domain] += bool(row.get("needs_decision"))
-        for entity in row["entities"]:
-            entities[domain, entity["label"]] += 1
+        for entity in row_entities:
+            entities[domain, entity.get("label")] += 1
     lines = []
     for domain in sorted(segments):
         counts = ", ".join(f"{label} {entities[domain, label]}" for label in LABELS)
