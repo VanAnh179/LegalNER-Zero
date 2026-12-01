@@ -119,39 +119,50 @@ def main() -> None:
     save_status()
     log("Python " + sys.version)
     os.environ.update(
-        HF_HUB_OFFLINE="1",
-        TRANSFORMERS_OFFLINE="1",
-        HF_DATASETS_OFFLINE="1",
         TOKENIZERS_PARALLELISM="false",
         OMP_NUM_THREADS="2",
     )
 
-    # Install audited offline wheels (transformers>=5.8, tokenizers>=0.22) without touching CUDA torch.
-    wheel_manifest = find_one("/kaggle/input/**/offline_wheels_manifest.json")
-    wheel_root = wheel_manifest.parent
-    wm = json.loads(wheel_manifest.read_text(encoding="utf-8"))
-    log(f"Found offline wheels at {{wheel_root}} (python={{wm.get('python_version')}})")
+    # Ensure transformers>=5.6 and tokenizers>=0.21 for HY-MT2 tokenizer.json compatibility
+    # without breaking Kaggle's preinstalled CUDA torch.
     subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
-    deps = WORK / "runtime_deps"
-    deps.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--quiet",
-            "--target",
-            str(deps),
-            *[str(wheel_root / name) for name in wm["install_wheels"]],
-        ],
-        check=True,
-    )
-    sys.path.insert(0, str(deps))
-    os.environ["PYTHONPATH"] = str(deps)
+    need_install = False
+    try:
+        import transformers as _tf
+        import tokenizers as _tk
+        from packaging.version import Version
 
+        if Version(_tf.__version__) < Version("5.6") or Version(_tk.__version__) < Version("0.21"):
+            need_install = True
+        else:
+            log(f"Using preinstalled transformers=={{_tf.__version__}}, tokenizers=={{_tk.__version__}}")
+    except Exception:
+        need_install = True
+
+    if need_install:
+        log("Installing transformers>=5.8.1,<6 tokenizers>=0.22.2 accelerate safetensors")
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--quiet",
+                "--upgrade",
+                "transformers>=5.8.1,<6",
+                "tokenizers>=0.22.2",
+                "accelerate",
+                "safetensors",
+            ],
+            check=True,
+            timeout=300,
+        )
+
+    os.environ.update(
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+        HF_DATASETS_OFFLINE="1",
+    )
     import torch
     import transformers
 
@@ -251,11 +262,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", required=True, help="Kaggle username/kernel-slug")
     parser.add_argument("--model-dataset", required=True, help="e.g. wann179/vlsp26-hy-a1-merged")
-    parser.add_argument(
-        "--wheels-dataset",
-        required=True,
-        help="e.g. wann179/vlsp-a1-offline-wheels312-20261005",
-    )
     parser.add_argument("--accelerator", default="NvidiaTeslaT4")
     parser.add_argument("--kaggle-bin", default="kaggle", help="Path to kaggle CLI executable")
     parser.add_argument(
@@ -309,8 +315,8 @@ def main(argv: list[str] | None = None) -> int:
         "is_private": True,
         "enable_gpu": True,
         "enable_tpu": False,
-        "enable_internet": False,
-        "dataset_sources": [args.model_dataset, args.wheels_dataset],
+        "enable_internet": True,
+        "dataset_sources": [args.model_dataset],
         "kernel_sources": [],
         "competition_sources": [],
         "model_sources": [],
