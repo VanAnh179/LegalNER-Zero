@@ -349,10 +349,15 @@ def build(bundle):
         examples.append({"id": sid, "k": label, "d": row["nhan_xet"] if row else ""})
 
     cmd = B.text("02_ab_public_test_120/command.txt")
-    m = re.search(r"main@([0-9a-f]+)", cmd)
+    appendix = B.text("Muc-7-Phu-luc-tai-lap.md")
+    m_ab = re.search(r"main@([0-9a-f]+)", cmd)
+    m_main = re.search(r"LegalNER-Zero@([0-9a-f]{7,40})", appendix)
+    ab_code = "main@" + m_ab.group(1) if m_ab else ""
+    main_code = "main@" + m_main.group(1)[:7] if m_main else ab_code
     meta = {
         "zip": os.path.basename(bundle.path), "zip_sha256": bundle.sha256,
-        "code": "main@" + m.group(1) if m else "",
+        "code": main_code,
+        "ab_code": ab_code,
         "scores_sha256": hashlib.sha256(B.raw("02_ab_public_test_120/eval/scores.json")).hexdigest(),
         "tong_hop_sha256": hashlib.sha256(B.raw("04_demo_eval_t25/tong_hop.json")).hexdigest(),
         "scorer": scores_json.get("scorer", ""),
@@ -458,6 +463,8 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .tools{margin-left:auto;display:flex;align-items:center;gap:8px}
 .iconbtn{border:1px solid var(--rule2);background:var(--surface);border-radius:4px;padding:5px 10px;font-size:12.5px}
 .iconbtn:hover{border-color:var(--accent)}
+.jumpbtn{border:1px solid var(--rule2);background:var(--surface);border-radius:4px;padding:2px 9px;font-size:12px;color:var(--accent);font-weight:500}
+.jumpbtn:hover{border-color:var(--accent);background:var(--accent-soft)}
 .prov{display:flex;flex-wrap:wrap;gap:4px 26px;padding:9px 28px;font-size:12px;color:var(--muted)}
 .prov span b{color:var(--ink2);font-weight:600}
 .prov code{color:var(--ink2)}
@@ -821,7 +828,7 @@ const M = D.meta;
 $("#stamp").innerHTML =
   '<span>Gói <b>' + esc(M.zip) + '</b></span>' +
   '<span title="' + esc(M.zip_sha256) + '">SHA-256 <code>' + esc(M.zip_sha256.slice(0,16)) + '…</code></span>' +
-  '<span>Mã nguồn <code>' + esc(M.code) + '</code></span>' +
+  '<span' + (M.ab_code && M.ab_code !== M.code ? ' title="Lượt suy luận NER A/B T18: ' + esc(M.ab_code) + '"' : '') + '>Mã nguồn <code>' + esc(M.code) + '</code></span>' +
   '<span>' + esc(M.nfiles) + '/' + esc(M.nfiles) + ' tệp khớp SHA256SUMS</span>' +
   '<span>' + esc(M.nchecks) + '/' + esc(M.nchecks) + ' phép đối chiếu số liệu khớp khi sinh trang</span>' +
   '<span>Chạy offline: không cần Internet, GPU hay server</span>';
@@ -840,6 +847,7 @@ function showTab(k){
 }
 tabs.ner.addEventListener("click", () => showTab("ner"));
 tabs.hy.addEventListener("click", () => showTab("hy"));
+window.addEventListener("hashchange", () => showTab(location.hash === "#hy" ? "hy" : "ner"));
 
 /* ================== span rendering ================== */
 // spans: [{s,e,cls,tip,grp,badge}] — vẽ trên text; xử lý được span chồng nhau
@@ -1051,10 +1059,12 @@ function renderDetail(){
     ? '<span class="muted" style="font-weight:500;font-size:12px">B trả ' + (c.raw == null ? "?" : c.raw) + ' span thô, loại ' + c.rej.length + ' span chỉ nằm trong ngữ cảnh, giữ ' + seg.b.length + ' span trong đoạn đích · target_window [' + c.win[0] + ', ' + c.win[1] + ')</span>'
     : '';
 
+  const inHy = D.hy.some(h => h.id === seg.id);
   $("#ner-detail").innerHTML =
     '<div class="card"><div class="dh"><h3>' + esc(seg.id) + '</h3>' +
       '<span class="chip">' + DOM_VI[seg.dom] + '</span><span class="chip">kind: ' + esc(seg.kind) + '</span>' +
       (seg.diff ? '<span class="chip acc">A ≠ B</span>' : '<span class="chip">A = B</span>') +
+      (inHy ? '<button type="button" class="jumpbtn" data-jump-hy="' + esc(seg.id) + '">Xem ở demo Hy-MT2 →</button>' : '') +
       '<span class="chip" style="margin-left:auto">A: TP ' + seg.aTP + ', FP ' + seg.aFP + ', FN ' + seg.aFN + '</span>' +
       '<span class="chip">B: TP ' + seg.bTP + ', FP ' + seg.bFP + ', FN ' + seg.bFN + '</span></div>' +
     '<div class="legend"><span class="sw"><span class="dot cq"></span>CO_QUAN</span><span class="sw"><span class="dot vb"></span>VAN_BAN</span>' +
@@ -1202,8 +1212,12 @@ $("#hy-list").addEventListener("click", e => {
 
 function tokenize(s){ return s.match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || []; }
 function termRanges(s, terms){
-  const r = [];
-  terms.filter(Boolean).forEach(x => { let k = s.indexOf(x); while (k >= 0) { r.push([k, k + x.length]); k = s.indexOf(x, k + 1); } });
+  const r = [], sl = s.toLowerCase();
+  terms.filter(Boolean).forEach(x => {
+    const xl = x.toLowerCase();
+    let k = sl.indexOf(xl);
+    while (k >= 0) { r.push([k, k + xl.length]); k = sl.indexOf(xl, k + 1); }
+  });
   return r;
 }
 function diff(a, b, terms){
@@ -1343,7 +1357,8 @@ function renderHy(){
     (t25.nhan_xet ? '<div class="quote">Nhận xét T25: ' + esc(t25.nhan_xet) + '</div>' : '') + entTbl;
 
   $("#hy-detail").innerHTML = '<div class="card"><div class="dh"><span class="faint mono">#' + h.stt + '</span><h3>' + esc(h.id) + '</h3>' +
-    '<span class="chip ' + d[1] + '">' + d[0] + '</span><span class="chip ' + ev[1] + '">T25: ' + ev[0] + '</span></div><div class="steps">' +
+    '<span class="chip ' + d[1] + '">' + d[0] + '</span><span class="chip ' + ev[1] + '">T25: ' + ev[0] + '</span>' +
+    '<button type="button" class="jumpbtn" style="margin-left:auto" data-jump-ner="' + esc(h.id) + '">Xem span NER →</button></div><div class="steps">' +
     step(1, "Câu gốc tiếng Việt", "retranslation_pairs_20.jsonl", s1) +
     step(2, "Span B thô &amp; quyết định lọc", "hint_log.jsonl, span_decisions", s2) +
     step(3, "Prompt HY_TERMS gửi Hy-MT2", "hint_log.jsonl, user_prompt", s3, !h.prompt) +
@@ -1355,6 +1370,33 @@ $("#hy-detail").addEventListener("mouseover", e => {
   const tr = e.target.closest("tr[data-grp]"); if (!tr) return;
   document.querySelectorAll(".hl").forEach(x => x.classList.remove("hl"));
   document.querySelectorAll('mark[data-grp="' + tr.getAttribute("data-grp") + '"]').forEach(x => x.classList.add("hl"));
+  tr.classList.add("hov");
+});
+$("#hy-detail").addEventListener("mouseout", e => {
+  const tr = e.target.closest("tr[data-grp]");
+  if (!tr || (e.relatedTarget && tr.contains(e.relatedTarget))) return;
+  tr.classList.remove("hov");
+  document.querySelectorAll(".hl").forEach(x => x.classList.remove("hl"));
+});
+$("#ner-detail").addEventListener("click", e => {
+  const b = e.target.closest("[data-jump-hy]"); if (!b) return;
+  hs.sel = b.dataset.jumpHy; showTab("hy"); renderHyList(); renderHy();
+  $("#hy-detail").scrollIntoView({behavior:"smooth", block:"start"});
+});
+$("#hy-detail").addEventListener("click", e => {
+  const b = e.target.closest("[data-jump-ner]"); if (!b) return;
+  const sid = b.dataset.jumpNer;
+  if (!nerFiltered().some(s => s.id === sid)) {
+    st.dom = "all"; st.diff = false; st.gold = false; st.ctx = false; st.q = "";
+    $("#domseg").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x.dataset.d === "all"));
+    ["f-diff","f-gold","f-ctx"].forEach(id => { $("#"+id).checked = false; });
+    $("#f-q").value = "";
+    renderScores();
+  }
+  st.sel = sid; showTab("ner"); renderList();
+  const cur = $("#ner-list .item[aria-current=true]");
+  if (cur) cur.scrollIntoView({block:"nearest"});
+  $("#ner-detail").scrollIntoView({behavior:"smooth", block:"start"});
 });
 
 /* ================== khởi động ================== */

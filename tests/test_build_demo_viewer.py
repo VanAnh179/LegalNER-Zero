@@ -73,6 +73,9 @@ class RenderTest(unittest.TestCase):
         self.assertIn("default-src 'none'", html)
         for gone in ('id="srcbox"', 'id="ckpill"', 'id="recheck"'):
             self.assertNotIn(gone, html)
+        self.assertIn('data-jump-ner="', html)
+        self.assertIn('data-jump-hy="', html)
+        self.assertIn('$("#hy-detail").addEventListener("mouseout"', html)
 
 
 @unittest.skipUnless(BUNDLE and Path(BUNDLE).is_file(), "đặt LEGALNER_T29_ZIP để kiểm trên gói T29 thật")
@@ -83,6 +86,8 @@ class RealBundleTest(unittest.TestCase):
         self.assertEqual(len(data["ner"]), 120)
         self.assertEqual(len(data["hy"]), 20)
         self.assertEqual(data["meta"]["nchecks"], len(ck.items))
+        self.assertEqual(data["meta"]["code"], "main@7f17891")
+        self.assertEqual(data["meta"]["ab_code"], "main@63dd099")
 
     def test_output_is_deterministic(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
