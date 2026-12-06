@@ -21,8 +21,10 @@
 | `scripts/extract_hymt2_baseline.py` | Trích bản dịch gốc Hy-MT2 từ trace VLSP khớp theo 120 đoạn public test. |
 | `scripts/run_hymt2_demo.py` | Chạy demo Hy-MT2 20 đoạn (`--dry-run` trên CPU hoặc suy luận với `--model-dir`). |
 | `scripts/submit_kaggle_hymt2_demo.py` | Đóng gói và gửi lượt chạy demo Hy-MT2 20 đoạn lên Kaggle GPU (`--dry-run` để kiểm trước). |
+| `scripts/build_demo_viewer.py` | Sinh tệp `demo_viewer.html` chạy hoàn toàn offline từ gói bàn giao T29 (`legalner_zero_bundle_20261202.zip`), tự đối chiếu 105 điểm số liệu trước khi ghi. |
+| `scripts/check_demo_viewer_browser.py` | Hậu kiểm tùy chọn trên Edge/Chrome headless qua Playwright (lỗi console/mạng, số liệu và tương tác trên cả 2 tab). |
 | `configs/ner_ab.json` | Cấu hình khóa cho Otter (checkpoint, revision, mô tả 2 nhãn, ngưỡng `0,50`, `heading_ends` dev). |
-| `tests/` | 8 tệp kiểm thử đơn vị (76 unit test) cho tách đoạn, lấy mẫu, ngữ cảnh A/B, kiểm nhãn, chấm điểm và demo Hy-MT2. |
+| `tests/` | 9 tệp kiểm thử đơn vị (85 unit test khi có `LEGALNER_T29_ZIP`, 82 test không phụ thuộc gói ngoài Git) cho tách đoạn, lấy mẫu, ngữ cảnh A/B, kiểm nhãn, chấm điểm, demo Hy-MT2 và trình dựng demo viewer. |
 | `data/` và `outputs/` | Dữ liệu VLSP, tệp nhãn và kết quả chạy lưu cục bộ ngoài Git (Git chỉ theo dõi `.gitkeep`). |
 
 ## Cài môi trường
@@ -110,9 +112,23 @@ python scripts/submit_kaggle_hymt2_demo.py --kernel TEN_TAI_KHOAN/legalner-hymt2
 python scripts/submit_kaggle_hymt2_demo.py --kernel TEN_TAI_KHOAN/legalner-hymt2-demo-20 --model-dataset TEN_DATASET/vlsp26-hy-a1-merged --accelerator NvidiaTeslaT4
 ```
 
+## Dựng giao diện demo offline (`demo_viewer.html`)
+
+Dựng một tệp HTML độc lập (mở trực tiếp trên Chrome/Edge, không cần Internet, GPU hay server) từ gói bàn giao T29 đã khóa ngoài Git:
+
+```powershell
+python scripts/build_demo_viewer.py outputs/ban_giao_tai_lap/legalner_zero_bundle_20261202.zip -o outputs/demo_viewer/demo_viewer.html
+```
+
+Nếu muốn kiểm thêm trên Edge/Chrome headless (cần cài `playwright`):
+
+```powershell
+python scripts/check_demo_viewer_browser.py outputs/demo_viewer/demo_viewer.html outputs/ban_giao_tai_lap/legalner_zero_bundle_20261202.zip outputs/demo_viewer/anh
+```
+
 ## Kiểm thử đơn vị
 
-Chạy toàn bộ 76 kiểm thử đơn vị (chỉ dùng thư viện chuẩn Python, không cần tải mô hình):
+Chạy toàn bộ kiểm thử đơn vị (chỉ dùng thư viện chuẩn Python, không cần tải mô hình; đặt `LEGALNER_T29_ZIP` để chạy thêm 3 kiểm thử trên gói T29 thật):
 
 ```powershell
 python -m unittest discover -s tests -v
