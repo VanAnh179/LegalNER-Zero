@@ -28,6 +28,12 @@ INTLAWNER_DEFAULT_LABEL_MAP = {
     "INSTRUMENT": "VAN_BAN",
     "STATUTE": "VAN_BAN",
     "LAW": "VAN_BAN",
+    # Real IntLawNER (Geo14/IntLawNER) labels. IL_PROVISION (article/paragraph references) and
+    # IL_CASE_CITATION (judgments) are excluded by the VAN_BAN guideline; IL_SOFT_LAW and
+    # IL_COURT_INSTR are non-normative / procedural and are left unmapped pending review.
+    "IL_TREATY": "VAN_BAN",
+    "IL_DOMESTIC_LAW": "VAN_BAN",
+    "IL_RESOLUTION": "VAN_BAN",
 }
 
 
@@ -269,7 +275,7 @@ def map_pap_ner_records(
     subset_2000 = with_entities[:n_ent] + without_entities[:n_empty]
     subset_2000.sort(key=lambda r: r["segment_id"])
 
-    # Select procedure-grouped entity-dense sentences for Reference-Free EA-MT + DECR evaluation.
+    # Select entity-dense sentences from the densest (synthetic, 20-sentence) groups for Reference-Free EA-MT + DECR evaluation.
     by_proc: dict[str, list[dict]] = defaultdict(list)
     for r in with_entities:
         if len(r["text"]) >= 30:
@@ -298,7 +304,7 @@ def map_intlawner_records(
     mapping = label_map or INTLAWNER_DEFAULT_LABEL_MAP
     mapped: list[dict] = []
     for idx, rec in enumerate(records):
-        seg_id = str(rec.get("segment_id") or rec.get("id") or f"IntLawNER:SEG_{idx:06d}")
+        seg_id = str(rec.get("segment_id") or rec.get("sent_id") or rec.get("id") or f"IntLawNER:SEG_{idx:06d}")
         if "tokens" in rec and ("ner_tags" in rec or "tags" in rec):
             tags = rec.get("ner_tags") if "ner_tags" in rec else rec["tags"]
             text, entities = bio_tokens_to_char_spans(rec["tokens"], tags, mapping)
@@ -316,6 +322,23 @@ def map_intlawner_records(
                             "label": mapping[raw_label],
                         }
                     )
+        elif "text" in rec and "sent_id" in rec:
+            # Native IntLawNER schema: "label" is a list of {start, end, text, labels: [...]};
+            # negative sentences omit the key entirely.
+            text = rec["text"]
+            entities = []
+            for e in rec.get("label") or []:
+                for raw_label in e.get("labels", []):
+                    mapped_label = mapping.get(str(raw_label).upper())
+                    if mapped_label:
+                        entities.append(
+                            {
+                                "start": e["start"],
+                                "end": e["end"],
+                                "text": text[e["start"] : e["end"]],
+                                "label": mapped_label,
+                            }
+                        )
         else:
             raise ValueError(f"Unsupported IntLawNER record format at index {idx}")
 
@@ -323,6 +346,7 @@ def map_intlawner_records(
             {
                 "segment_id": seg_id,
                 "domain": "IntLawNER",
+                **({"corpus": rec["corpus"]} if "corpus" in rec else {}),
                 "text": text,
                 "entities": entities,
             }

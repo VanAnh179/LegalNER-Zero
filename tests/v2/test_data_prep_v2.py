@@ -1,4 +1,7 @@
+import importlib.util
+import tempfile
 import unittest
+from pathlib import Path
 
 from legalner_zero.v2.data_prep import (
     bio_tokens_to_char_spans,
@@ -7,6 +10,11 @@ from legalner_zero.v2.data_prep import (
     map_pap_ner_records,
     prepare_silver_candidates,
 )
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "v2" / "prepare_v2_data.py"
+_spec = importlib.util.spec_from_file_location("prepare_v2_data", _SCRIPT)
+prepare_script = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(prepare_script)
 
 
 class DataPrepV2Test(unittest.TestCase):
@@ -76,6 +84,51 @@ class DataPrepV2Test(unittest.TestCase):
         self.assertEqual(len(out[0]["entities"]), 2)
         self.assertEqual(out[0]["entities"][0]["label"], "CO_QUAN")
         self.assertEqual(out[0]["entities"][1]["label"], "VAN_BAN")
+
+    def test_intlawner_native_schema(self):
+        text = "Under the Charter and resolution 986 (1995), see Article 5 and Foo v. Bar."
+        def span(sub, label):
+            start = text.index(sub)
+            return {"start": start, "end": start + len(sub), "text": sub, "labels": [label]}
+        recs = [
+            {"sent_id": "a1", "corpus": "UNSC", "text": text, "label": [
+                span("the Charter", "IL_TREATY"),
+                span("resolution 986 (1995)", "IL_RESOLUTION"),
+                span("Article 5", "IL_PROVISION"),
+                span("Foo v. Bar", "IL_CASE_CITATION"),
+            ]},
+            {"sent_id": "a2", "corpus": "ECtHR", "text": "No reference here."},
+        ]
+        out = map_intlawner_records(recs)
+        self.assertEqual([e["text"] for e in out[0]["entities"]], ["the Charter", "resolution 986 (1995)"])
+        self.assertTrue(all(e["label"] == "VAN_BAN" for e in out[0]["entities"]))
+        self.assertEqual(out[0]["segment_id"], "a1")
+        self.assertEqual(out[0]["corpus"], "UNSC")
+        self.assertEqual(out[1]["entities"], [])
+
+    def test_read_pap_ner_conll_uses_first_ner_column_and_splits_underscores(self):
+        conll = (
+            "Ủy_ban N B-NP B-CQ O\n"
+            "nhân_dân N I-NP I-CQ O\n"
+            "ban_hành V B-VP O O\n"
+            "Luật N B-NP B-VBPL B-ĐT\n"
+            "\n"
+            "\n"
+            "Không N B-NP O O\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.txt"
+            path.write_text(conll, encoding="utf-8")
+            recs = prepare_script.read_pap_ner_conll(path)
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(recs[0]["tokens"][0], "Ủy ban")
+        self.assertEqual(recs[0]["ner_tags"], ["B-CQ", "I-CQ", "O", "B-VBPL"])
+        mapped = map_pap_ner_records(recs, max_stratified=2, mt_sample_size=1)
+        ents = mapped["full_test"][0]["entities"]
+        self.assertEqual([(e["text"], e["label"]) for e in ents], [("Ủy ban nhân dân", "CO_QUAN"), ("Luật", "VAN_BAN")])
+        stats = prepare_script._entity_stats(mapped["full_test"])
+        self.assertEqual(stats["sentences"], 2)
+        self.assertEqual(stats["entities"], {"CO_QUAN": 1, "VAN_BAN": 1, "total": 2})
 
 
 if __name__ == "__main__":

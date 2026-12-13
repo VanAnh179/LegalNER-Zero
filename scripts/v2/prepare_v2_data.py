@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
+import shutil
+import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Iterable
 
 from legalner_zero.v2.data_prep import (
+    INTLAWNER_DEFAULT_LABEL_MAP,
+    PAP_NER_LABEL_MAP,
     map_intlawner_records,
     map_pap_ner_records,
     prepare_silver_candidates,
@@ -99,50 +105,150 @@ def run_vlsp_silver_mode(args: argparse.Namespace) -> None:
     print(f"Prepared {n_train} silver_train and {n_dev} silver_dev candidates -> {out_dir}")
 
 
-def _load_records_from_hf_or_file(hf_repo: str | None, split: str, input_jsonl: Path | None) -> list[dict]:
-    if input_jsonl is not None:
-        return read_jsonl(input_jsonl)
-    if not hf_repo:
-        raise ValueError("Provide --input-jsonl or --hf-repo")
-    from datasets import load_dataset  # Lazy import so unit tests run without datasets installed.
+# Revisions of the Hugging Face dataset repos inspected for T39 (pinned for reproducibility).
+PAP_NER_REVISION = "7a0f6b1233667702925baa69c07c55d5d26eb6cd"
+INTLAWNER_REVISION = "3783998d9f3f97c62b801aff91b6010e6d412f6d"
 
-    ds = load_dataset(hf_repo, split=split)
-    label_names = None
-    if hasattr(ds.features.get("ner_tags"), "feature") and hasattr(ds.features["ner_tags"].feature, "names"):
-        label_names = ds.features["ner_tags"].feature.names
 
+def _download(hf_repo: str, filename: str, revision: str, dest_dir: Path) -> tuple[Path, str]:
+    """Download one file of a Hugging Face dataset repo at a fixed revision; return (path, sha256)."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / filename
+    url = f"https://huggingface.co/datasets/{hf_repo}/resolve/{revision}/{filename}"
+    part = dest.with_name(dest.name + ".part")
+    with urllib.request.urlopen(url, timeout=120) as resp, part.open("wb") as handle:
+        shutil.copyfileobj(resp, handle)
+        expected = resp.headers.get("Content-Length")
+    if expected is not None and part.stat().st_size != int(expected):
+        raise OSError(f"{filename}: got {part.stat().st_size} bytes, expected {expected}")
+    part.replace(dest)
+    return dest, _sha256(dest)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_pap_ner_conll(path: Path) -> list[dict]:
+    """Parse PAP_NER CoNLL (WORD POS CHUNK NER NER2); keep the first NER layer, turn VnCoreNLP '_' into spaces."""
     records: list[dict] = []
-    for row in ds:
-        item = dict(row)
-        if label_names and "ner_tags" in item and item["ner_tags"] and isinstance(item["ner_tags"][0], int):
-            item["ner_tags"] = [label_names[i] for i in item["ner_tags"]]
-        records.append(item)
+    tokens: list[str] = []
+    tags: list[str] = []
+    with path.open(encoding="utf-8") as handle:
+        for lineno, line in enumerate(handle, 1):
+            parts = line.split()
+            if not parts:
+                if tokens:
+                    records.append({"tokens": tokens, "ner_tags": tags})
+                    tokens, tags = [], []
+                continue
+            if len(parts) < 4:
+                raise ValueError(f"{path.name}:{lineno}: expected >=4 columns, got {len(parts)}")
+            tokens.append(parts[0].replace("_", " "))
+            tags.append(parts[3])
+    if tokens:
+        records.append({"tokens": tokens, "ner_tags": tags})
     return records
 
 
+def _entity_stats(rows: list[dict]) -> dict:
+    labels: Counter[str] = Counter()
+    for row in rows:
+        labels.update(e["label"] for e in row["entities"])
+    return {
+        "sentences": len(rows),
+        "sentences_with_entities": sum(1 for r in rows if r["entities"]),
+        "entities": {**dict(sorted(labels.items())), "total": sum(labels.values())},
+    }
+
+
+def _count_raw_labels(records: list[dict], key: str) -> dict:
+    """Count raw (pre-mapping) entity labels so dropped labels stay visible in the stats."""
+    counts: Counter[str] = Counter()
+    for rec in records:
+        if key == "ner_tags":
+            prev = "O"
+            for tag in rec["ner_tags"]:
+                if tag != "O" and (tag.startswith("B-") or tag[2:] != prev[2:]):
+                    counts[tag[2:]] += 1  # new entity: B-X, or I-X not continuing the previous X
+                prev = tag
+        else:
+            for e in rec.get("label") or []:
+                counts.update(e.get("labels", []))
+    return dict(sorted(counts.items()))
+
+
 def run_pap_ner_mode(args: argparse.Namespace) -> None:
-    records = _load_records_from_hf_or_file(args.hf_repo, args.split, args.input_jsonl)
+    out_dir: Path = args.out_dir
+    if args.input_conll is not None:
+        src, sha = args.input_conll, _sha256(args.input_conll)
+    else:
+        src, sha = _download(args.hf_repo, f"{args.split}_data.txt", args.revision, out_dir / "raw")
+    records = read_pap_ner_conll(src)
     mapped = map_pap_ner_records(
         records,
         max_stratified=args.max_stratified,
         mt_sample_size=args.mt_sample_size,
         seed=args.seed,
     )
-    out_dir: Path = args.out_dir
-    counts = {
-        "full_test": write_jsonl(out_dir / "pap_ner_test_full.jsonl", mapped["full_test"]),
-        "subset_2000": write_jsonl(out_dir / "pap_ner_test_2000.jsonl", mapped["subset_2000"]),
-        "mt_subset_200": write_jsonl(out_dir / "pap_ner_mt_200.jsonl", mapped["mt_subset_200"]),
+    for name, fname in (
+        ("full_test", "pap_ner_test_full.jsonl"),
+        ("subset_2000", "pap_ner_test_2000.jsonl"),
+        ("mt_subset_200", "pap_ner_mt_200.jsonl"),
+    ):
+        write_jsonl(out_dir / fname, mapped[name])
+    stats = {
+        "source": {"hf_repo": args.hf_repo, "revision": args.revision, "file": src.name, "sha256": sha},
+        "raw_entity_mentions_by_label": _count_raw_labels(records, "ner_tags"),
+        "mapping": PAP_NER_LABEL_MAP,
+        "splits": {name: _entity_stats(rows) for name, rows in mapped.items()},
+        "notes": [
+            "Only the first NER column is used; the second column holds nested B-ĐT tags, which are not mapped.",
+            "procedure_id is synthetic (20 consecutive sentences per group): the corpus has no document boundaries.",
+            "Text is the space-joined token sequence (VnCoreNLP '_' replaced by a space), not detokenized.",
+            "Annotation scheme differs from the project guideline: VAN_BAN spans often keep a leading khoan/Dieu index "
+            "and CO_QUAN spans often keep a leading title or are generic classes; most CO_QUAN spans are lowercase.",
+            "full_test contains exact duplicate sentences (see duplicate_sentences); no deduplication is applied.",
+        ],
+        "duplicate_sentences": {
+            "distinct_texts": len({r["text"] for r in mapped["full_test"]}),
+            "repeated_rows": len(mapped["full_test"]) - len({r["text"] for r in mapped["full_test"]}),
+        },
     }
-    (out_dir / "pap_ner_stats.json").write_text(json.dumps(counts, indent=2), encoding="utf-8")
-    print(f"Exported PAP_NER test splits -> {out_dir}: {counts}")
+    (out_dir / "pap_ner_stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Exported PAP_NER test splits -> {out_dir}: {json.dumps({k: v['sentences'] for k, v in stats['splits'].items()})}")
 
 
 def run_intlawner_mode(args: argparse.Namespace) -> None:
-    records = _load_records_from_hf_or_file(args.hf_repo, args.split, args.input_jsonl)
-    mapped = map_intlawner_records(records)
     out_dir: Path = args.out_dir
+    if args.input_jsonl is not None:
+        src, sha = args.input_jsonl, _sha256(args.input_jsonl)
+    else:
+        src, sha = _download(args.hf_repo, f"gold_{args.split}.jsonl", args.revision, out_dir / "raw")
+    records = read_jsonl(src)
+    mapped = map_intlawner_records(records)
     count = write_jsonl(out_dir / "intlawner_test_mapped.jsonl", mapped)
+    stats = {
+        "source": {"hf_repo": args.hf_repo, "revision": args.revision, "file": src.name, "sha256": sha},
+        "raw_entity_mentions_by_label": _count_raw_labels(records, "label"),
+        "mapping": {k: v for k, v in INTLAWNER_DEFAULT_LABEL_MAP.items() if k.startswith("IL_")},
+        "dropped_labels": {
+            "IL_PROVISION": "article/paragraph references; the guideline excludes Dieu/khoan",
+            "IL_CASE_CITATION": "judgments; the guideline excludes ban an",
+            "IL_SOFT_LAW": "non-normative instruments; undecided, pending review",
+            "IL_COURT_INSTR": "procedural rules (mostly 'the Rules of Court'); undecided, pending review",
+        },
+        "mapped": _entity_stats(mapped),
+        "notes": [
+            "IntLawNER has no agency labels: CO_QUAN is not measurable, and CO_QUAN predictions must be ignored, not counted as false positives.",
+            "Some VAN_BAN spans are anaphoric short forms ('the Convention', 'the Charter'), which the guideline excludes.",
+        ],
+    }
+    (out_dir / "intlawner_stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Exported {count} IntLawNER test records -> {out_dir / 'intlawner_test_mapped.jsonl'}")
 
 
@@ -170,7 +276,8 @@ def main(argv: list[str] | None = None) -> None:
     p_pap = subparsers.add_parser("pap-ner", help="Download/map PAP_NER official test split")
     p_pap.add_argument("--hf-repo", default="Leekien0108/PAP_NER")
     p_pap.add_argument("--split", default="test")
-    p_pap.add_argument("--input-jsonl", type=Path, help="Optional local PAP_NER JSONL file")
+    p_pap.add_argument("--revision", default=PAP_NER_REVISION, help="HF dataset revision (commit sha)")
+    p_pap.add_argument("--input-conll", type=Path, help="Optional local PAP_NER CoNLL file (skips download)")
     p_pap.add_argument("--max-stratified", type=int, default=2000)
     p_pap.add_argument("--mt-sample-size", type=int, default=200)
     p_pap.add_argument("--seed", type=int, default=20261213)
@@ -179,7 +286,8 @@ def main(argv: list[str] | None = None) -> None:
     p_int = subparsers.add_parser("intlawner", help="Download/map IntLawNER English test split")
     p_int.add_argument("--hf-repo", default="Geo14/IntLawNER")
     p_int.add_argument("--split", default="test")
-    p_int.add_argument("--input-jsonl", type=Path, help="Optional local IntLawNER JSONL file")
+    p_int.add_argument("--revision", default=INTLAWNER_REVISION, help="HF dataset revision (commit sha)")
+    p_int.add_argument("--input-jsonl", type=Path, help="Optional local IntLawNER gold JSONL file (skips download)")
     p_int.add_argument("--out-dir", type=Path, default=Path("outputs/v2/benchmarks/intlawner"))
 
     args = parser.parse_args(argv)
