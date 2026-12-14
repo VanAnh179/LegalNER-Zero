@@ -124,6 +124,7 @@ def run_distillation(
                 row.get("en_text", ""),
                 seg_runs,
                 min_votes=min_votes,
+                is_document_header=str(row.get("section_id", "")).endswith(":preamble"),
             )
             silver_rows.append(
                 {

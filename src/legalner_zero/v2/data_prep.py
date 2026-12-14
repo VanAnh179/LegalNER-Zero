@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter, defaultdict
-from difflib import SequenceMatcher
+from itertools import zip_longest
 import random
 import re
+import unicodedata
 
 # High-signal Vietnamese legal markers used only to stratify unlabeled VLSP train segments.
 ENTITY_SIGNAL_RE = re.compile(
@@ -18,6 +20,8 @@ PAP_NER_LABEL_MAP = {
     "CQ": "CO_QUAN",
     "VBPL": "VAN_BAN",
 }
+
+BLOCKED_TEST_DOMAINS = frozenset({"Bat_dong_san", "Thu_tuc_to_tung"})
 
 INTLAWNER_DEFAULT_LABEL_MAP = {
     "ORG": "CO_QUAN",
@@ -38,8 +42,73 @@ INTLAWNER_DEFAULT_LABEL_MAP = {
 
 
 def normalize_for_dedup(text: str) -> str:
-    """Lowercase and collapse whitespace for near-duplicate overlap checks."""
-    return " ".join(text.split()).casefold()
+    """NFC, lowercase and collapse whitespace for near-duplicate overlap checks."""
+    return " ".join(unicodedata.normalize("NFC", text).split()).casefold()
+
+
+def similarity_ratio(a: str, b: str) -> float:
+    """r = 2 * LCS(a, b) / (len(a) + len(b)), exact and symmetric.
+
+    It is never lower than difflib's ratio, so filtering on it also leaves no difflib pair above the
+    threshold. difflib itself is not used: its default "autojunk" heuristic understates the similarity
+    of strings of 200 characters or more.
+    """
+    total = len(a) + len(b)
+    return 2 * _lcs_length(_char_masks(b), len(b), a) / total if total else 1.0
+
+
+def _char_masks(text: str) -> dict[str, int]:
+    masks: dict[str, int] = {}
+    for index, char in enumerate(text):
+        masks[char] = masks.get(char, 0) | (1 << index)
+    return masks
+
+
+def _lcs_length(masks: dict[str, int], length: int, other: str) -> int:
+    """Bit-parallel longest-common-subsequence length (Hyyro)."""
+    full = (1 << length) - 1
+    row = full
+    for char in other:
+        match = row & masks.get(char, 0)
+        row = ((row + match) | (row - match)) & full
+    return length - row.bit_count()
+
+
+class NearDuplicateIndex:
+    """Normalized texts searchable for any entry with similarity_ratio >= threshold."""
+
+    def __init__(self, threshold: float = 0.85) -> None:
+        self.threshold = threshold
+        self._exact: set[str] = set()
+        self._by_length: list[tuple[int, int]] = []
+        self._items: list[tuple[str, dict[str, int], Counter]] = []
+
+    def add(self, norm: str) -> None:
+        if not norm or norm in self._exact:
+            return
+        self._exact.add(norm)
+        insort(self._by_length, (len(norm), len(self._items)))
+        self._items.append((norm, _char_masks(norm), Counter(norm)))
+
+    def has_match(self, norm: str) -> bool:
+        if not norm:
+            return False
+        if norm in self._exact:
+            return True
+        size = len(norm)
+        t = self.threshold
+        # r <= 2 * min(len) / (sum of len) bounds the length of any possible match.
+        low = bisect_left(self._by_length, (int(size * t / (2 - t)), -1))
+        high = bisect_right(self._by_length, (int(size * (2 - t) / t) + 1, len(self._items)))
+        chars = Counter(norm)
+        for other_size, index in self._by_length[low:high]:
+            other, masks, other_chars = self._items[index]
+            needed = t * (size + other_size) / 2
+            if sum(min(n, other_chars[c]) for c, n in chars.items()) < needed:
+                continue  # cheap upper bound on the common subsequence
+            if _lcs_length(masks, other_size, norm) >= needed - 1e-9:
+                return True
+        return False
 
 
 def is_near_duplicate(
@@ -48,20 +117,44 @@ def is_near_duplicate(
     threshold: float = 0.85,
 ) -> bool:
     """Return True if normalized `text` matches any forbidden text with ratio >= threshold."""
-    norm = normalize_for_dedup(text)
-    if not norm:
-        return False
-    len_a = len(norm)
+    index = NearDuplicateIndex(threshold)
     for other in forbidden_norm_texts:
-        len_b = len(other)
-        if not len_b:
-            continue
-        # Necessary upper bound: 2 * min(len_a, len_b) / (len_a + len_b) >= threshold.
-        if (2 * min(len_a, len_b)) / (len_a + len_b) < threshold:
-            continue
-        if norm == other or SequenceMatcher(None, norm, other).ratio() >= threshold:
-            return True
-    return False
+        index.add(other)
+    return index.has_match(normalize_for_dedup(text))
+
+
+def group_duplicate_documents(rows: list[dict], threshold: float = 0.85) -> dict[str, str]:
+    """Map sample_id -> group id, joining documents whose segment sets overlap (Jaccard >= threshold).
+
+    The VLSP train CSV files the same document under several domains, so scope blocking and the
+    train/dev split have to work on document groups rather than on sample_id alone.
+    """
+    segments: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        norm = normalize_for_dedup(row.get("text", ""))
+        if len(norm) >= 25:
+            segments[row.get("sample_id", "")].add(norm)
+        else:
+            segments[row.get("sample_id", "")]  # keep documents made of short segments only
+
+    parent = {doc: doc for doc in segments}
+
+    def find(doc: str) -> str:
+        while parent[doc] != doc:
+            parent[doc] = parent[parent[doc]]
+            doc = parent[doc]
+        return doc
+
+    docs = sorted(segments)
+    for i, a in enumerate(docs):
+        for b in docs[i + 1:]:
+            small, large = sorted((len(segments[a]), len(segments[b])))
+            if not small or small < threshold * large:
+                continue
+            shared = len(segments[a] & segments[b])
+            if shared >= threshold * (small + large - shared):
+                parent[find(b)] = find(a)
+    return {doc: find(doc) for doc in docs}
 
 
 def prepare_silver_candidates(
@@ -76,14 +169,21 @@ def prepare_silver_candidates(
     max_chars: int = 1200,
     dedup_threshold: float = 0.85,
     seed: int = 20261213,
+    max_dev_per_doc: int = 20,
 ) -> tuple[list[dict], list[dict], dict]:
     """Select leak-free VLSP train bilingual segments and split strictly by document into silver_train/silver_dev."""
-    blocked_domains = forbidden_domains or {"Bat_dong_san", "Thu_tuc_to_tung"}
+    blocked_domains = forbidden_domains or BLOCKED_TEST_DOMAINS
     blocked_ids = forbidden_sample_ids or set()
-    forbidden_norm = [normalize_for_dedup(t) for t in forbidden_texts if t and t.strip()]
+    eval_index = NearDuplicateIndex(dedup_threshold)
+    for text in forbidden_texts:
+        eval_index.add(normalize_for_dedup(text))
+
+    groups = group_duplicate_documents(train_rows, dedup_threshold)
+    test_groups = {groups[r.get("sample_id", "")] for r in train_rows if r.get("domain", "") in blocked_domains}
 
     eligible_by_doc: dict[str, list[dict]] = defaultdict(list)
     stats: Counter[str] = Counter()
+    eval_cache: dict[str, bool] = {}
 
     for row in train_rows:
         stats["total_input"] += 1
@@ -94,58 +194,125 @@ def prepare_silver_candidates(
         if domain in blocked_domains or sample_id in blocked_ids:
             stats["skipped_forbidden_scope"] += 1
             continue
+        if groups[sample_id] in test_groups:
+            stats["skipped_copy_of_test_domain_document"] += 1
+            continue
         if not (min_chars <= len(text.strip()) <= max_chars) or not en_text.strip():
             stats["skipped_length_or_missing_en"] += 1
             continue
         if row.get("kind") in ("keep", "name"):
             stats["skipped_non_text_kind"] += 1
             continue
-        if is_near_duplicate(text, forbidden_norm, threshold=dedup_threshold):
+        norm = normalize_for_dedup(text)
+        if norm not in eval_cache:
+            eval_cache[norm] = eval_index.has_match(norm)
+        if eval_cache[norm]:
             stats["skipped_near_duplicate"] += 1
             continue
 
         enriched = dict(row)
         enriched["has_entity_signal"] = bool(ENTITY_SIGNAL_RE.search(text))
-        eligible_by_doc[sample_id].append(enriched)
+        eligible_by_doc[groups[sample_id]].append(enriched)
         stats["eligible"] += 1
 
     rng = random.Random(seed)
     doc_ids = sorted(eligible_by_doc)
     rng.shuffle(doc_ids)
+    chosen_index = NearDuplicateIndex(dedup_threshold)
 
-    total_target = target_train + target_dev
-    dev_docs: list[str] = []
-    train_docs: list[str] = []
-    dev_count = 0
-
-    for doc_id in doc_ids:
-        doc_len = len(eligible_by_doc[doc_id])
-        if dev_count < target_dev and (dev_count + doc_len <= target_dev * 1.25 or not dev_docs):
-            dev_docs.append(doc_id)
-            dev_count += doc_len
-        else:
-            train_docs.append(doc_id)
-
-    def _stratified_sample(selected_docs: list[str], limit: int) -> list[dict]:
-        pool = [row for doc_id in selected_docs for row in eligible_by_doc[doc_id]]
+    def _take(pool: list[dict], limit: int) -> list[dict]:
+        """Pick up to `limit` rows (70% with an entity signal) that duplicate nothing picked so far."""
         signal = [r for r in pool if r["has_entity_signal"]]
         empty = [r for r in pool if not r["has_entity_signal"]]
         rng.shuffle(signal)
         rng.shuffle(empty)
-        want_signal = min(len(signal), int(round(limit * 0.70)))
-        want_empty = min(len(empty), limit - want_signal)
-        chosen = signal[:want_signal] + empty[:want_empty]
-        if len(chosen) < limit:
-            leftover = signal[want_signal:] + empty[want_empty:]
-            chosen.extend(leftover[: limit - len(chosen)])
-        chosen.sort(key=lambda r: (r["sample_id"], r["start"]))
-        return chosen
+        picked: list[dict] = []
 
-    silver_dev = _stratified_sample(dev_docs, target_dev)
-    silver_train = _stratified_sample(train_docs, min(target_train, max(0, total_target - len(silver_dev))))
+        def _fill(source: list[dict], cursor: int, stop: int) -> int:
+            while cursor < len(source) and len(picked) < stop:
+                norm = normalize_for_dedup(source[cursor]["text"])
+                if chosen_index.has_match(norm):
+                    stats["skipped_duplicate_within_silver"] += 1
+                else:
+                    chosen_index.add(norm)
+                    picked.append(source[cursor])
+                cursor += 1
+            return cursor
+
+        want_signal = int(round(limit * 0.70))
+        used_signal = _fill(signal, 0, want_signal)
+        used_empty = _fill(empty, 0, limit)
+        _fill(signal, used_signal, limit)
+        _fill(empty, used_empty, limit)
+        return picked
+
+    # Dev first: a few segments per document, taking documents from each domain in turn.
+    by_domain: dict[str, list[str]] = defaultdict(list)
+    for doc_id in doc_ids:
+        by_domain[eligible_by_doc[doc_id][0].get("domain", "")].append(doc_id)
+    dev_order = [d for turn in zip_longest(*(by_domain[k] for k in sorted(by_domain))) for d in turn if d is not None]
+    silver_dev: list[dict] = []
+    dev_docs: set[str] = set()
+    for doc_id in dev_order:
+        if len(silver_dev) >= target_dev:
+            break
+        picked = _take(eligible_by_doc[doc_id], min(max_dev_per_doc, target_dev - len(silver_dev)))
+        if picked:
+            dev_docs.add(doc_id)
+            silver_dev.extend(picked)
+
+    train_pool = [row for doc_id in doc_ids if doc_id not in dev_docs for row in eligible_by_doc[doc_id]]
+    silver_train = _take(train_pool, target_train)
+    for split in (silver_train, silver_dev):
+        split.sort(key=lambda r: (r["sample_id"], r["start"]))
     stats["silver_train"] = len(silver_train)
     stats["silver_dev"] = len(silver_dev)
     return silver_train, silver_dev, dict(stats)
+
+
+def verify_silver_split(
+    silver_train: list[dict],
+    silver_dev: list[dict],
+    forbidden_texts: list[str],
+    *,
+    blocked_domains: set[str] | None = None,
+    threshold: float = 0.85,
+) -> dict:
+    """Recount duplicates and overlap on the final split; every count must be zero."""
+    blocked = blocked_domains or BLOCKED_TEST_DOMAINS
+    eval_index = NearDuplicateIndex(threshold)
+    for text in forbidden_texts:
+        eval_index.add(normalize_for_dedup(text))
+
+    seen = NearDuplicateIndex(threshold)
+    within = {"train": 0, "dev": 0}
+    across = 0
+    for row in silver_dev:
+        norm = normalize_for_dedup(row["text"])
+        within["dev"] += seen.has_match(norm)
+        seen.add(norm)
+    dev_index, train_index = seen, NearDuplicateIndex(threshold)
+    for row in silver_train:
+        norm = normalize_for_dedup(row["text"])
+        within["train"] += train_index.has_match(norm)
+        across += dev_index.has_match(norm)
+        train_index.add(norm)
+
+    rows = silver_train + silver_dev
+    ids = [r["segment_id"] for r in rows]
+    return {
+        "near_duplicate_segments_within_train": within["train"],
+        "near_duplicate_segments_within_dev": within["dev"],
+        "train_segments_near_duplicate_of_dev": across,
+        "segments_near_duplicate_of_dev40_test120": sum(
+            eval_index.has_match(normalize_for_dedup(r["text"])) for r in rows
+        ),
+        "sample_id_overlap_train_dev": len(
+            {r["sample_id"] for r in silver_train} & {r["sample_id"] for r in silver_dev}
+        ),
+        "duplicate_segment_ids": len(ids) - len(set(ids)),
+        "rows_from_test_domains": sum(r.get("domain") in blocked for r in rows),
+    }
 
 
 def bio_tokens_to_char_spans(

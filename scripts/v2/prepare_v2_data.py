@@ -18,6 +18,7 @@ from legalner_zero.v2.data_prep import (
     map_intlawner_records,
     map_pap_ner_records,
     prepare_silver_candidates,
+    verify_silver_split,
 )
 from legalner_zero.v2.structure_v2 import segment_document_v2
 
@@ -95,13 +96,42 @@ def run_vlsp_silver_mode(args: argparse.Namespace) -> None:
         target_dev=args.target_dev,
         seed=args.seed,
     )
+    checks = verify_silver_split(silver_train, silver_dev, forbidden_texts)
     out_dir: Path = args.out_dir
     n_train = write_jsonl(out_dir / "silver_train_candidates.jsonl", silver_train)
     n_dev = write_jsonl(out_dir / "silver_dev_candidates.jsonl", silver_dev)
-    (out_dir / "prep_stats.json").write_text(
-        json.dumps({"stats": stats, "silver_train": n_train, "silver_dev": n_dev}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    source = args.train_csv or args.segments_jsonl
+    report = {
+        "stats": stats,
+        "silver_train": n_train,
+        "silver_dev": n_dev,
+        "checks": checks,
+        "all_checks_zero": not any(checks.values()),
+        "similarity": "r = 2*LCS/(len_a+len_b) on NFC, lowercased, whitespace-collapsed text; duplicate if r >= 0.85",
+        "seed": args.seed,
+        "documents": {
+            "train": len({r["sample_id"] for r in silver_train}),
+            "dev": len({r["sample_id"] for r in silver_dev}),
+        },
+        "segments_by_domain": {
+            "train": dict(sorted(Counter(r["domain"] for r in silver_train).items())),
+            "dev": dict(sorted(Counter(r["domain"] for r in silver_dev).items())),
+        },
+        "inputs": {
+            "source": {"file": source.name, "sha256": _sha256(source)},
+            "exclude_samples": [
+                {"file": path.name, "rows": len(read_jsonl(path)), "sha256": _sha256(path)}
+                for path in args.exclude_samples
+            ],
+        },
+        "outputs_sha256": {
+            name: _sha256(out_dir / name)
+            for name in ("silver_train_candidates.jsonl", "silver_dev_candidates.jsonl")
+        },
+    }
+    (out_dir / "prep_stats.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not report["all_checks_zero"]:
+        raise SystemExit(f"Leakage/duplicate checks failed, see {out_dir / 'prep_stats.json'}: {checks}")
     print(f"Prepared {n_train} silver_train and {n_dev} silver_dev candidates -> {out_dir}")
 
 

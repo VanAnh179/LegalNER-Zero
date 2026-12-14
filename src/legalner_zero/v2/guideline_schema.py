@@ -8,15 +8,21 @@ import re
 FORBIDDEN_DEMO_MARKERS = (
     "Example:",
     "Examples:",
-    "Ví dụ:",
-    "Ví dụ 1",
+    "Ví dụ",
+    "Chẳng hạn",
+    "→",
     "SEG_",
     "So_huu_tri_tue",
     "Bat_dong_san",
     "Thu_tuc_to_tung",
 )
+# Character offsets such as "[7,33)" only appear in annotated demonstrations.
+_OFFSET_ANNOTATION_RE = re.compile(r"\[\d+\s*,\s*\d+\)")
+# Document blocks carry the text to annotate, which may legitimately contain any of the markers above.
+_DATA_BLOCK_RE = re.compile(r"<(HEADING|PREV_SENTENCE|TARGET_TEXT|NEXT_SENTENCE)>\n.*?\n</\1>", re.DOTALL)
 
 # Pure rule specification distilled from Quy-tac-gan-nhan-v9.md with ZERO labeled sentence examples.
+# Bare names/phrases below are the guideline's own term lists (Sections 1, 3, 4), not annotated sentences.
 ZERO_SHOT_GUIDELINE_SPEC = {
     "CO_QUAN": {
         "definition": (
@@ -25,40 +31,64 @@ ZERO_SHOT_GUIDELINE_SPEC = {
             "ngân hàng chính sách của Nhà nước, hoặc tên cấp cơ quan có từ loại kèm tên ngành viết hoa."
         ),
         "boundaries": (
-            "Lấy cả cụm tên từ từ loại đến hết tên, giữ cấp và địa danh. "
+            "Lấy cả cụm tên từ từ loại đến hết tên, kể cả dấu phẩy và 'và' thuộc cùng một tên; giữ cấp và địa danh. "
+            "Tên đơn vị trực thuộc là MỘT span, không gán thêm cấp trên nằm trong tên. "
             "BỎ chức danh đứng trước tên (Bộ trưởng, Thứ trưởng, Thủ tướng, Phó Thủ tướng, Tổng cục trưởng, "
-            "Cục trưởng, Vụ trưởng, Chánh Thanh tra, Chánh án, Viện trưởng, Chủ tịch, Giám đốc, Người đứng đầu). "
+            "Cục trưởng, Vụ trưởng, Chánh Thanh tra, Chánh Văn phòng, Chánh án, Viện trưởng, Chủ tịch, Giám đốc, "
+            "Người đứng đầu); bỏ 'Các/những' đứng đầu và phần mô tả chức năng đi sau tên. "
             "BỎ 'Liên' trong 'Liên Bộ', bỏ quốc hiệu/khóa/kỳ họp đi sau tên (giữ 'Việt Nam' nếu thuộc tên chính thức). "
             "Nếu có 'X thuộc Y' mà X là tên riêng thì tách 2 span X và Y; nếu X là cụm chung thì chỉ lấy Y. "
-            "Danh sách liệt kê có từ loại mới thì tách từng span; viết tắt đứng riêng hoặc đi kèm tên đầy đủ được tách riêng, bỏ dấu ngoặc."
+            "Liệt kê có từ loại mới thì tách từng span; không có từ loại mới thì vẫn là một tên. "
+            "Viết tắt dùng như tên tổ chức thì gán; tên đầy đủ kèm viết tắt là 2 span, bỏ dấu ngoặc và "
+            "'sau đây gọi là'; mã trong số hiệu văn bản không gán. "
+            "Cơ quan ban hành đứng sau 'của' là span riêng. "
+            "Tên hệ thống cơ quan đứng riêng (Tòa án nhân dân, Viện kiểm sát nhân dân, Công đoàn) vẫn gán."
         ),
         "do_not_tag": (
-            "KHÔNG gán doanh nghiệp, công ty, ngân hàng thương mại, tên người; "
-            "KHÔNG gán cụm chung chỉ chức năng/loại không có tên riêng (cơ quan có thẩm quyền, cơ quan thuế, "
-            "cơ quan nhà nước, Nhà nước, Trung ương, địa phương, Hải quan); "
-            "KHÔNG gán từ loại đứng trơ trọi (Bộ, các bộ, Tòa án, Tòa án nước ngoài); "
-            "KHÔNG gán hội đồng lập theo vụ việc (Hội đồng Trọng tài) hay bộ phận nội bộ chương trình/dự án (Ban Chỉ đạo, Ban Thư ký)."
+            "KHÔNG gán doanh nghiệp, công ty, ngân hàng thương mại, tên người, chức danh đứng riêng; "
+            "KHÔNG gán cụm chung chỉ chức năng/loại không có tên riêng (cơ quan, cơ quan có thẩm quyền, "
+            "Tòa án có thẩm quyền, cơ quan nhà nước, cơ quan thuế, cơ quan Thuế, tổ chức khác, Nhà nước, ủy ban, "
+            "Trung ương, địa phương, Hải quan); "
+            "KHÔNG gán từ loại đứng trơ trọi (Bộ, các bộ, cơ quan ngang Bộ, các cấp, các ngành, Tòa án, "
+            "Tòa án nước ngoài); "
+            "KHÔNG gán hội đồng lập theo vụ việc (Hội đồng Trọng tài) hay bộ phận nội bộ chương trình/dự án "
+            "(Ban Chỉ đạo, Ban Thư ký, Chánh Văn phòng); "
+            "KHÔNG gán 'Thanh tra Sở' đứng riêng không có chữ 'Chánh'; "
+            "tên bị đứt do lỗi trích xuất (quốc hiệu, khẩu hiệu chen giữa tên) thì KHÔNG gán mảnh nào."
         ),
     },
     "VAN_BAN": {
         "definition": (
-            "Dẫn chiếu tới MỘT văn bản quy phạm pháp luật hoặc điều ước xác định được ngay trong đoạn "
-            "qua tên riêng hoặc số hiệu (Hiến pháp, Bộ luật, Luật, Pháp lệnh, Nghị định, Nghị quyết, "
-            "Quyết định, Chỉ thị, Thông tư, Thông tư liên tịch, Điều lệ có tên riêng, Điều ước quốc tế, "
-            "hoặc dự thảo có tên/số hiệu xác định)."
+            "Dẫn chiếu tới MỘT văn bản xác định được ngay trong đoạn qua tên riêng hoặc số hiệu: Hiến pháp, "
+            "Bộ luật, Luật, Pháp lệnh, Lệnh công bố, Nghị định, Nghị quyết, Quyết định, Chỉ thị, Thông tư, "
+            "Thông tư liên tịch, Điều lệ có tên riêng, điều ước có tên riêng, hoặc dự thảo có tên/số hiệu xác định."
         ),
         "boundaries": (
             "Đi từ tên loại hoặc tên riêng đến hết số hiệu (bao gồm chữ 'số'/'số:' và toàn bộ mã ký hiệu). "
             "Nếu ĐÃ CÓ số hiệu thì BỎ ngày/tháng/năm đứng sau số hiệu. "
-            "Nếu KHÔNG CÓ số hiệu thì GIỮ ngày hoặc năm ban hành viết liền ngay sau tên; bỏ ngày hiệu lực ở mệnh đề sau. "
-            "Văn bản sửa đổi, bổ sung nhiều luật là MỘT span liên tục duy nhất, KHÔNG tách nhỏ từng luật con bên trong. "
-            "BỎ chỉ mục 'Điều', 'khoản', 'điểm', 'Phụ lục' đứng trước và bỏ chữ 'dự thảo' đứng trước. "
-            "DỪNG trước 'của + cơ quan ban hành' và trước trích yếu ('về việc', 'quy định chi tiết', 'hướng dẫn thi hành') trừ khi thuộc tên chính thức."
+            "Nếu KHÔNG CÓ số hiệu thì GIỮ ngày hoặc năm ban hành viết liền ngay sau tên; bỏ ngày hiệu lực, "
+            "ngày họp, năm chỉ giai đoạn và năm bị tách khỏi tên bởi cụm khác. "
+            "Văn bản sửa đổi, bổ sung không có số hiệu riêng, kể cả sửa nhiều luật, là MỘT span liên tục, "
+            "không tách từng luật con; nếu văn bản sửa đổi và văn bản được sửa đều có số hiệu thì là 2 span. "
+            "BỎ chỉ mục 'Điều', 'khoản', 'điểm', 'Phụ lục' và bỏ chữ 'dự thảo' đứng trước. "
+            "DỪNG trước 'của + cơ quan ban hành' và trước trích yếu ('về việc', 'quy định chi tiết', "
+            "'hướng dẫn thi hành') trừ khi thuộc tên chính thức. "
+            "Cơ quan nằm trong tên văn bản không tách thành CO_QUAN. "
+            "Tên ngắn hoặc viết tắt chỉ đúng một văn bản thì gán; tên đầy đủ kèm viết tắt là 2 span, bỏ ngoặc; "
+            "tên hoặc số hiệu được nhắc lại trong ngoặc sau 'sau đây viết tắt là' thì gán riêng phần nhắc lại. "
+            "Số hiệu đứng một mình thì gán riêng mã."
         ),
         "do_not_tag": (
-            "KHÔNG gán công văn, công điện (kể cả có số hiệu), báo cáo, thông báo, tờ trình, bản án, hồ sơ, mã vụ việc; "
-            "KHÔNG gán dẫn chiếu chung hoặc đại từ hồi chỉ ('Luật này', 'Nghị định này', 'Quy chế này', 'văn bản quy phạm pháp luật', 'Điều ước quốc tế'); "
-            "KHÔNG gán tiêu đề tự ghi danh của chính văn bản đang đọc hoặc dòng 'Số: ...' ở phần đầu văn bản."
+            "KHÔNG gán công văn, công điện (kể cả có số hiệu), báo cáo, thông báo, tờ trình, văn bằng bảo hộ, "
+            "bản án, hồ sơ, mã vụ việc; "
+            "KHÔNG gán dẫn chiếu chung hoặc hồi chỉ (Luật này, Nghị định này, Quy chế này, luật đó, "
+            "Nghị định hướng dẫn, luật khác, pháp luật về đất đai, văn bản quy phạm pháp luật, "
+            "Điều ước quốc tế, 'Điều 5' đứng riêng); "
+            "KHÔNG gán tên loại không có số hiệu hay tên riêng (kể cả loại văn bản 'của' một chức danh) và "
+            "danh mục không số hiệu, không tên riêng; "
+            "KHÔNG gán tên của chính văn bản đang đọc: tiêu đề tự ghi danh, câu ban hành ở phần mở đầu "
+            "(cơ quan trong câu vẫn gán), dòng 'Số: ...' ở đầu văn bản; vẫn gán văn bản KHÁC được dẫn "
+            "trong tiêu đề đó."
         ),
     },
 }
@@ -79,11 +109,23 @@ class VAN_BAN(Entity):
 
 
 def verify_zero_shot_purity(messages: list[dict[str, str]]) -> None:
-    """Ensure prompts contain ZERO labeled sentence demonstrations (strict K_prompt_shots = 0)."""
-    joined = "\n".join(msg.get("content", "") for msg in messages)
+    """Ensure prompts contain ZERO labeled sentence demonstrations (strict K_prompt_shots = 0).
+
+    Demonstrations would be extra turns or example text in the instructions, so only those are
+    scanned; the document blocks holding the text to annotate are skipped.
+    """
+    roles = [msg.get("role") for msg in messages]
+    if "assistant" in roles or roles.count("user") > 1:
+        raise ValueError(f"Zero-shot purity violation: demonstration turns in prompt (roles {roles})")
+    joined = "\n".join(
+        _DATA_BLOCK_RE.sub("", msg.get("content", "")) if msg.get("role") == "user" else msg.get("content", "")
+        for msg in messages
+    )
     for marker in FORBIDDEN_DEMO_MARKERS:
         if marker in joined:
             raise ValueError(f"Zero-shot purity violation: forbidden demonstration marker {marker!r} in prompt")
+    if _OFFSET_ANNOTATION_RE.search(joined):
+        raise ValueError("Zero-shot purity violation: offset annotation in prompt")
 
 
 def build_teacher_zero_shot_messages(vi_text: str, heading: str = "") -> list[dict[str, str]]:

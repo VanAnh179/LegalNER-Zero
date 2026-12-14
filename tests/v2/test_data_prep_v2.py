@@ -9,6 +9,8 @@ from legalner_zero.v2.data_prep import (
     map_intlawner_records,
     map_pap_ner_records,
     prepare_silver_candidates,
+    similarity_ratio,
+    verify_silver_split,
 )
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "v2" / "prepare_v2_data.py"
@@ -47,6 +49,30 @@ class DataPrepV2Test(unittest.TestCase):
         self.assertEqual(stats["skipped_near_duplicate"], 1)
         # Document-level split ensures zero sample_id overlap between silver_train and silver_dev.
         self.assertFalse({r["sample_id"] for r in s_train} & {r["sample_id"] for r in s_dev})
+
+    def test_long_near_duplicates_are_detected(self):
+        base = "Bộ Tài chính chủ trì, phối hợp với các bộ, ngành liên quan hướng dẫn việc lập dự toán kinh phí. " * 4
+        other = base.replace("Tài chính", "Xây dựng", 1)
+        self.assertGreaterEqual(similarity_ratio(base, other), 0.95)
+        self.assertTrue(is_near_duplicate(other, [" ".join(base.split()).casefold()], 0.85))
+
+    def test_copy_of_a_test_domain_document_is_blocked_and_split_has_no_duplicates(self):
+        def row(doc, domain, i, text):
+            return {"segment_id": f"{doc}:S{i}", "sample_id": doc, "domain": domain, "kind": "body", "start": i,
+                    "text": text, "en_text": "x"}
+
+        shared = ["Chính phủ quy định chi tiết việc đăng ký giao dịch nhà ở.",
+                  "Ủy ban nhân dân cấp tỉnh công bố danh mục dự án hằng năm."]
+        boiler = "Nghị định này có hiệu lực thi hành kể từ ngày ký ban hành."
+        rows = [row("a", "Thu_tuc_to_tung", i, t) for i, t in enumerate(shared)]
+        rows += [row("b", "Quyen_dan_su", i, t) for i, t in enumerate(shared)]
+        rows += [row("c", "Lao_dong", 0, boiler), row("c", "Lao_dong", 1, "Người lao động được nghỉ phép hằng năm theo hợp đồng.")]
+        rows += [row("d", "Lao_dong", 0, boiler), row("d", "Lao_dong", 1, "Bộ Y tế ban hành danh mục bệnh nghề nghiệp được bảo hiểm.")]
+        train, dev, stats = prepare_silver_candidates(rows, [], target_train=10, target_dev=1)
+        self.assertEqual(stats["skipped_copy_of_test_domain_document"], 2)
+        self.assertNotIn("b", {r["sample_id"] for r in train + dev})
+        self.assertEqual(sum(r["text"] == boiler for r in train + dev), 1)
+        self.assertFalse(any(verify_silver_split(train, dev, []).values()))
 
     def test_bio_tokens_and_pap_ner_mapping(self):
         tokens = ["Bộ", "Tư", "pháp", "ban", "hành", "Thông", "tư", "01/2024", "ngày", "10/10"]
