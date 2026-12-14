@@ -1,0 +1,25 @@
+{
+  "version": "2.0.0-zero-shot",
+  "zero_shot_purity": {
+    "n_train_human": 0,
+    "k_prompt_shots": 0,
+    "n_val_human": 0
+  },
+  "teacher_model": "Qwen/Qwen2.5-14B-Instruct",
+  "load_in_4bit": true,
+  "bnb_4bit_quant_type": "nf4",
+  "bnb_4bit_compute_dtype": "float16",
+  "self_consistency_runs": 3,
+  "temperature": 0.4,
+  "top_p": 0.9,
+  "min_votes": 2,
+  "max_new_tokens": 512,
+  "seed": 20261213,
+  "target_silver_train": 2000,
+  "target_silver_dev": 200,
+  "dedup_threshold": 0.85,
+  "model1_candidates": [
+    "urchade/gliner_multi-v2.1",
+    "fastino/gliner2-base-v1"
+  ]
+}
