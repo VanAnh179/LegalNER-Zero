@@ -1,0 +1,27 @@
+{
+  "version": "2.0.0-stage2-m1",
+  "zero_shot_purity": {
+    "n_train_human": 0,
+    "k_prompt_shots": 0,
+    "n_val_human": 0
+  },
+  "backbone": "urchade/gliner_multi-v2.1",
+  "label_style": "en_desc",
+  "seed": 20261213,
+  "epochs": 6,
+  "batch_size": 8,
+  "grad_accum": 2,
+  "lr_encoder": 1e-5,
+  "lr_others": 5e-5,
+  "weight_decay": 0.01,
+  "warmup_ratio": 0.1,
+  "max_len": 512,
+  "max_grad_norm": 1.0,
+  "high_weight": 1.0,
+  "medium_weight": 0.5,
+  "van_ban_weight": 2.0,
+  "van_ban_oversample": 2,
+  "hard_neg_weight": 1.5,
+  "eval_threshold": 0.5,
+  "threshold_grid": [0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80]
+}
