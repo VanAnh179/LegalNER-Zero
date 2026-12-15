@@ -91,6 +91,12 @@ def run_gollie_inference(
 
             model = PeftModel.from_pretrained(model, str(adapter_dir))
         model.eval()
+        gen_cfg = getattr(model, "generation_config", None)
+        if gen_cfg is not None:
+            gen_cfg.do_sample = False
+            for attr in ("temperature", "top_p", "top_k"):
+                if hasattr(gen_cfg, attr):
+                    setattr(gen_cfg, attr, None)
 
         prompts = [
             tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
@@ -126,15 +132,25 @@ def run_gollie_inference(
                 )
             return chunk_out
 
+        oom_fallbacks = 0
         for start in range(0, len(rows), batch_size):
             c_rows = rows[start : start + batch_size]
             c_prompts = prompts[start : start + batch_size]
             try:
                 predictions.extend(_decode_chunk(c_rows, c_prompts))
             except torch.cuda.OutOfMemoryError:
+                oom_fallbacks += 1
                 torch.cuda.empty_cache()
                 for r_one, p_one in zip(c_rows, c_prompts, strict=True):
                     predictions.extend(_decode_chunk([r_one], [p_one]))
+            done = len(predictions)
+            if done % 40 == 0 or done == len(rows):
+                elapsed = perf_counter() - t0
+                eta = elapsed * (len(rows) - done) / max(done, 1)
+                print(
+                    f"[infer {base_model}] {done}/{len(rows)} elapsed={elapsed:.1f}s eta={eta:.1f}s oom_fb={oom_fallbacks}",
+                    flush=True,
+                )
 
     total_entities = sum(len(p["entities"]) for p in predictions)
     summary = {
@@ -160,6 +176,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--apply-view3", action="store_true", help="Apply deterministic View 3 post-calibration")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--max-new-tokens", type=int, default=512)
+    parser.add_argument("--summary-out", type=Path, default=None, help="Optional path to save summary JSON")
     parser.add_argument("--dry-run", action="store_true", help="Verify prompt purity and [start, end) projection without GPU")
     args = parser.parse_args(argv)
 
@@ -175,6 +192,9 @@ def main(argv: list[str] | None = None) -> None:
         dry_run=args.dry_run,
     )
     _write_jsonl(args.out, predictions)
+    if args.summary_out is not None:
+        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 

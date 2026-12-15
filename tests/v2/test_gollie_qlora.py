@@ -148,6 +148,7 @@ class GoLLIEQLoRATest(unittest.TestCase):
             self.assertEqual(summary["lora"]["r"], 16)
             self.assertEqual(summary["lora"]["alpha"], 32)
             self.assertEqual(summary["epochs"], 3)
+            self.assertEqual(config["max_seq_length"], 3072)
             self.assertEqual(summary["roundtrip_offset_mismatches"], 0)
             self.assertEqual(summary["sft_stats"]["empty_with_hard_negatives_kept"], 1)
 
@@ -157,6 +158,18 @@ class GoLLIEQLoRATest(unittest.TestCase):
             self.assertEqual(preds[0]["entities"][0]["text"], "Bộ Tư pháp")
             self.assertEqual(preds[1]["entities"], [])
 
+        code = submitter.build_kaggle_gollie_script(
+            {"score.py": ""},
+            "",
+            "",
+            json.dumps(config),
+            context_mode="heading_only",
+            b2_base_model="Qwen/Qwen2.5-14B-Instruct",
+        )
+        self.assertIn("Qwen/Qwen2.5-14B-Instruct", code)
+        self.assertIn("m2_vs_b2_silver_dev_comparison.json", code)
+        self.assertIn("paired_bootstrap(", code)
+        compile(code, "<kaggle_gollie_script>", "exec")
         submitter.main(["--kernel", "honghaco/legalner-v2-gollie", "--silver-dataset", "honghaco/silver-v2", "--dry-run"])
 
 
