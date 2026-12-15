@@ -77,7 +77,7 @@ def _generate_batch(
     temperature: float,
     top_p: float,
     max_new_tokens: int,
-) -> list[list[list[dict]]]:
+) -> list[tuple[list[list[dict]], list[str]]]:
     import torch
 
     inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(model.device)
@@ -93,13 +93,13 @@ def _generate_batch(
             pad_token_id=tokenizer.pad_token_id,
         )
 
-    batch_runs: list[list[list[dict]]] = []
+    batch_runs: list[tuple[list[list[dict]], list[str]]] = []
     for idx, text in enumerate(texts):
-        seg_runs: list[list[dict]] = []
-        for seq in outputs[idx * k_runs : (idx + 1) * k_runs]:
-            decoded = tokenizer.decode(seq[prompt_len:], skip_special_tokens=True)
-            seg_runs.append(parse_json_entity_response(decoded, text))
-        batch_runs.append(seg_runs)
+        decoded = [
+            tokenizer.decode(seq[prompt_len:], skip_special_tokens=True)
+            for seq in outputs[idx * k_runs : (idx + 1) * k_runs]
+        ]
+        batch_runs.append(([parse_json_entity_response(raw, text) for raw in decoded], decoded))
     return batch_runs
 
 
@@ -110,8 +110,18 @@ def _generate_worker_items(
     device_id: int | None,
     batch_size: int,
     worker_id: int,
-) -> list[tuple[int, list[list[dict]]]]:
+    checkpoint_path: Path | None = None,
+) -> list[tuple[int, tuple[list[list[dict]], list[str]]]]:
     import torch
+
+    # Segments finished by an earlier attempt are reused, so a crash only loses the batch in flight.
+    finished: dict[int, tuple[list[list[dict]], list[str]]] = {}
+    if checkpoint_path is not None and checkpoint_path.is_file():
+        for line in checkpoint_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                finished[int(row["index"])] = (row["runs"], row["raw_text"])
+    items = [(i, row) for i, row in items if i not in finished]
 
     seed = int(config["seed"]) + worker_id
     random.seed(seed)
@@ -149,7 +159,36 @@ def _generate_worker_items(
         prepared.append((orig_idx, prompt, row["text"]))
     prepared.sort(key=lambda item: len(item[1]))
 
-    results: list[tuple[int, list[list[dict]]]] = []
+    results: list[tuple[int, tuple[list[list[dict]], list[str]]]] = list(finished.items())
+    if finished:
+        print(f"[worker {worker_id} | {dev_label}] resumed {len(finished)} segments from {checkpoint_path}", flush=True)
+
+    def generate(prompts: list[str], texts: list[str], k: int) -> list[tuple[list[list[dict]], list[str]]]:
+        return _generate_batch(
+            model, tokenizer, prompts, texts,
+            k_runs=k, temperature=temperature, top_p=top_p, max_new_tokens=max_new_tokens,
+        )
+
+    def generate_one(prompt: str, text: str) -> tuple[list[list[dict]], list[str]]:
+        """One segment; if its k samples do not fit together, draw them one at a time; never raise on OOM."""
+        try:
+            return generate([prompt], [text], k_runs)[0]
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+        runs: list[list[dict]] = []
+        raws: list[str] = []
+        for _ in range(k_runs):
+            try:
+                seg_runs, seg_raw = generate([prompt], [text], 1)[0]
+            except torch.cuda.OutOfMemoryError:
+                torch.cuda.empty_cache()
+                seg_runs, seg_raw = [[]], ["<CUDA_OOM: no output>"]
+                print(f"[worker {worker_id} | {dev_label}] CUDA OOM on a single sample ({len(prompt)} chars); recorded empty", flush=True)
+            runs.extend(seg_runs)
+            raws.extend(seg_raw)
+        return runs, raws
+
+    checkpoint = checkpoint_path.open("a", encoding="utf-8") if checkpoint_path is not None else None
     t0 = perf_counter()
     done = 0
     total = len(prepared)
@@ -161,39 +200,23 @@ def _generate_worker_items(
         prompts = [p for _, p, _ in chunk]
         texts = [t for _, _, t in chunk]
         try:
-            chunk_runs = _generate_batch(
-                model,
-                tokenizer,
-                prompts,
-                texts,
-                k_runs=k_runs,
-                temperature=temperature,
-                top_p=top_p,
-                max_new_tokens=max_new_tokens,
-            )
+            chunk_runs = generate(prompts, texts, k_runs)
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
             print(
                 f"[worker {worker_id} | {dev_label}] CUDA OOM on batch of {len(chunk)}; retrying one-by-one",
                 flush=True,
             )
-            chunk_runs = []
-            for p_single, t_single in zip(prompts, texts, strict=True):
-                chunk_runs.extend(
-                    _generate_batch(
-                        model,
-                        tokenizer,
-                        [p_single],
-                        [t_single],
-                        k_runs=k_runs,
-                        temperature=temperature,
-                        top_p=top_p,
-                        max_new_tokens=max_new_tokens,
-                    )
-                )
+            chunk_runs = [generate_one(p_single, t_single) for p_single, t_single in zip(prompts, texts, strict=True)]
 
-        for (orig_idx, _, _), seg_runs in zip(chunk, chunk_runs, strict=True):
-            results.append((orig_idx, seg_runs))
+        for (orig_idx, _, _), seg_result in zip(chunk, chunk_runs, strict=True):
+            results.append((orig_idx, seg_result))
+            if checkpoint is not None:
+                checkpoint.write(
+                    json.dumps({"index": orig_idx, "runs": seg_result[0], "raw_text": seg_result[1]}, ensure_ascii=False) + "\n"
+                )
+        if checkpoint is not None:
+            checkpoint.flush()
 
         done += len(chunk)
         if done >= next_log or done == total:
@@ -207,17 +230,20 @@ def _generate_worker_items(
             )
             next_log = done + log_every
 
+    if checkpoint is not None:
+        checkpoint.close()
     return results
 
 
-def _worker_entrypoint(args: tuple) -> list[tuple[int, list[list[dict]]]]:
-    items, config, device_id, batch_size, worker_id = args
+def _worker_entrypoint(args: tuple) -> list[tuple[int, tuple[list[list[dict]], list[str]]]]:
+    items, config, device_id, batch_size, worker_id, checkpoint_path = args
     return _generate_worker_items(
         items,
         config,
         device_id=device_id,
         batch_size=batch_size,
         worker_id=worker_id,
+        checkpoint_path=checkpoint_path,
     )
 
 
@@ -227,7 +253,9 @@ def _generate_all_teacher_runs(
     *,
     batch_size: int = 4,
     num_workers: int = 0,
-) -> list[list[list[dict]]]:
+    checkpoint_dir: Path | None = None,
+) -> tuple[list[list[list[dict]]], list[list[str]]]:
+    """Return (parsed runs, raw model text of each run) per candidate, in input order."""
     import torch
 
     gpu_count = torch.cuda.device_count() if torch.cuda.is_available() else 0
@@ -238,6 +266,12 @@ def _generate_all_teacher_runs(
         workers = min(workers, gpu_count, max(1, len(all_candidates)))
 
     indexed = list(enumerate(all_candidates))
+    if checkpoint_dir is not None:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+    def ckpt(worker_id: int) -> Path | None:
+        return None if checkpoint_dir is None else checkpoint_dir / f"view1_checkpoint_worker{worker_id}.jsonl"
+
     if workers <= 1:
         dev_id = 0 if gpu_count >= 1 else None
         pairs = _generate_worker_items(
@@ -246,6 +280,7 @@ def _generate_all_teacher_runs(
             device_id=dev_id,
             batch_size=batch_size,
             worker_id=0,
+            checkpoint_path=ckpt(0),
         )
     else:
         # Pre-download model snapshot once before spawning parallel GPU workers to avoid cache races.
@@ -263,17 +298,18 @@ def _generate_all_teacher_runs(
         # Interleave items across GPUs so each worker gets an even domain/length mix.
         shards = [indexed[w::workers] for w in range(workers)]
         ctx = mp.get_context("spawn")
-        tasks = [(shards[w], config, w, batch_size, w) for w in range(workers)]
+        tasks = [(shards[w], config, w, batch_size, w, ckpt(w)) for w in range(workers)]
         with ctx.Pool(processes=workers) as pool:
             shard_outputs = pool.map(_worker_entrypoint, tasks)
         pairs = [item for part in shard_outputs for item in part]
 
-    ordered: list[list[list[dict]] | None] = [None] * len(all_candidates)
-    for orig_idx, seg_runs in pairs:
-        ordered[orig_idx] = seg_runs
+    ordered: list[tuple[list[list[dict]], list[str]] | None] = [None] * len(all_candidates)
+    for orig_idx, seg_result in pairs:
+        ordered[orig_idx] = seg_result
     if any(r is None for r in ordered):
         raise RuntimeError("Missing teacher runs after parallel generation")
-    return [r for r in ordered if r is not None]
+    done = [r for r in ordered if r is not None]
+    return [runs for runs, _ in done], [raw for _, raw in done]
 
 
 def _mock_teacher_runs(candidates: list[dict], k_runs: int) -> list[list[list[dict]]]:
@@ -312,22 +348,38 @@ def run_distillation(
     num_workers: int = 0,
     save_raw_runs: bool = True,
     input_sha256: dict[str, str] | None = None,
+    replay_rows: list[dict] | None = None,
 ) -> dict:
     start_time = perf_counter()
-    if dry_run:
+    train_raw: list[list[str]] | None = None
+    dev_raw: list[list[str]] | None = None
+    if replay_rows is not None:
+        # Re-apply View 2/3 to stored View 1 runs: no model is loaded.
+        expected = [("train", r["segment_id"]) for r in train_candidates] + [("dev", r["segment_id"]) for r in dev_candidates]
+        if [(r["split"], r["segment_id"]) for r in replay_rows] != expected:
+            raise ValueError("replay rows do not match the candidate segments and order")
+        n_train = len(train_candidates)
+        train_runs = [r["runs"] for r in replay_rows[:n_train]]
+        dev_runs = [r["runs"] for r in replay_rows[n_train:]]
+        if all("raw_text" in r for r in replay_rows):
+            train_raw = [r["raw_text"] for r in replay_rows[:n_train]]
+            dev_raw = [r["raw_text"] for r in replay_rows[n_train:]]
+    elif dry_run:
         train_runs = _mock_teacher_runs(train_candidates, int(config["self_consistency_runs"]))
         dev_runs = _mock_teacher_runs(dev_candidates, int(config["self_consistency_runs"]))
     else:
         combined = train_candidates + dev_candidates
-        all_runs = _generate_all_teacher_runs(
+        all_runs, all_raw = _generate_all_teacher_runs(
             combined,
             config,
             batch_size=batch_size,
             num_workers=num_workers,
+            checkpoint_dir=out_dir,
         )
         n_train = len(train_candidates)
         train_runs = all_runs[:n_train]
         dev_runs = all_runs[n_train:]
+        train_raw, dev_raw = all_raw[:n_train], all_raw[n_train:]
 
     min_votes = int(config["min_votes"])
     glossary_counts: Counter[tuple[str, str, str]] = Counter()
@@ -388,13 +440,17 @@ def run_distillation(
     _write_jsonl(out_dir / "gate1_audit_30.jsonl", gate1_audit)
 
     if save_raw_runs:
-        raw_rows = [
-            {"split": "train", "segment_id": row["segment_id"], "runs": runs}
-            for row, runs in zip(train_candidates, train_runs, strict=True)
-        ] + [
-            {"split": "dev", "segment_id": row["segment_id"], "runs": runs}
-            for row, runs in zip(dev_candidates, dev_runs, strict=True)
-        ]
+        # raw_text keeps the model's own answer so View 1 parsing and View 3 can be replayed offline.
+        raw_rows = []
+        for split, cands, runs_list, raw_list in (
+            ("train", train_candidates, train_runs, train_raw),
+            ("dev", dev_candidates, dev_runs, dev_raw),
+        ):
+            for i, (row, runs) in enumerate(zip(cands, runs_list, strict=True)):
+                raw_row = {"split": split, "segment_id": row["segment_id"], "runs": runs}
+                if raw_list is not None:
+                    raw_row["raw_text"] = raw_list[i]
+                raw_rows.append(raw_row)
         _write_jsonl(out_dir / "view1_raw_runs.jsonl", raw_rows)
 
     train_by_label, train_by_tier = _count_entities(silver_train)
@@ -420,6 +476,8 @@ def run_distillation(
     }
     if input_sha256:
         summary["input_sha256"] = input_sha256
+    if replay_rows is not None:
+        summary["replayed_view1_runs"] = True
     (out_dir / "distill_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary
 
@@ -434,6 +492,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--num-workers", type=int, default=0, help="0 = auto-detect CUDA GPU count")
     parser.add_argument("--no-save-raw-runs", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="Verify prompt purity and consensus pipeline without GPU")
+    parser.add_argument(
+        "--replay-raw-runs",
+        type=Path,
+        help="Rebuild the silver files from a saved view1_raw_runs.jsonl with the current View 2/3, without a GPU",
+    )
     args = parser.parse_args(argv)
 
     config = json.loads(args.config.read_text(encoding="utf-8"))
@@ -441,6 +504,10 @@ def main(argv: list[str] | None = None) -> None:
         "train_candidates": _sha256_file(args.train_candidates),
         "dev_candidates": _sha256_file(args.dev_candidates),
     }
+    replay_rows = None
+    if args.replay_raw_runs:
+        replay_rows = _read_jsonl(args.replay_raw_runs)
+        input_sha["view1_raw_runs"] = _sha256_file(args.replay_raw_runs)
     summary = run_distillation(
         _read_jsonl(args.train_candidates),
         _read_jsonl(args.dev_candidates),
@@ -451,6 +518,7 @@ def main(argv: list[str] | None = None) -> None:
         num_workers=args.num_workers,
         save_raw_runs=not args.no_save_raw_runs,
         input_sha256=input_sha,
+        replay_rows=replay_rows,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 

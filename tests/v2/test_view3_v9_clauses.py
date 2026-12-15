@@ -1,11 +1,13 @@
 """One check per Quy-tac-gan-nhan-v9 clause that View 3 can decide, plus zero-shot purity."""
 
+import json
 from pathlib import Path
 import re
 import unittest
 
 from legalner_zero.v2.guideline_schema import (
     ZERO_SHOT_GUIDELINE_SPEC,
+    parse_json_entity_response,
     build_gollie_zero_shot_messages,
     build_teacher_zero_shot_messages,
     verify_zero_shot_purity,
@@ -90,6 +92,38 @@ CASES = [
      "Kiểm toán nhà nước"),
     ("S1-protection-cert", "Nộp Văn bằng bảo hộ kiểu dáng công nghiệp.", "Văn bằng bảo hộ kiểu dáng công nghiệp",
      VB, None),
+    # T40 follow-up: titles and generic phrases the revised teacher prompt produced.
+    ("CO4-member-title", "Ủy viên Bộ Chính trị chỉ đạo.", "Ủy viên Bộ Chính trị", CQ, "Bộ Chính trị"),
+    ("CO4-party-secretary", "Bí thư Trung ương Đảng chỉ đạo.", "Bí thư Trung ương Đảng", CQ, None),
+    ("CO4-head-of-level", "Thủ trưởng cấp Bộ ký.", "Thủ trưởng cấp Bộ", CQ, None),
+    ("S4-government-level", "Các cấp ủy, chính quyền phối hợp.", "chính quyền", CQ, None),
+    ("S4-bare-type-list", "Trong các Bộ, ban, ngành, cơ quan, đơn vị.", "Bộ, ban, ngành, cơ quan, đơn vị", CQ, None),
+    ("S4-function-agency", "Báo cơ quan bảo hiểm xã hội.", "cơ quan bảo hiểm xã hội", CQ, None),
+    ("S4-named-function-agency", "Báo Cơ quan bảo hiểm xã hội Việt Nam.", "Cơ quan bảo hiểm xã hội Việt Nam", CQ,
+     "Cơ quan bảo hiểm xã hội Việt Nam"),
+    ("S1-database-not-doc", "Cập nhật Cơ sở dữ liệu quốc gia về dân cư.", "Cơ sở dữ liệu quốc gia về dân cư", VB, None),
+    ("S1-database-not-agency", "Cập nhật Cơ sở dữ liệu quốc gia về dân cư.", "Cơ sở dữ liệu quốc gia về dân cư", CQ,
+     None),
+    ("VB2-date-left-out", "Căn cứ Luật Phá sản ngày 19 tháng 6 năm 2014;", "Luật Phá sản", VB,
+     "Luật Phá sản ngày 19 tháng 6 năm 2014"),
+    ("VB2-year-left-out", "Theo Bộ luật Hình sự\n  năm 2015 thì", "Bộ luật Hình sự", VB, "Bộ luật Hình sự\n  năm 2015"),
+    ("VB2-no-date-after", "Theo Luật Phá sản và Luật Doanh nghiệp.", "Luật Phá sản", VB, "Luật Phá sản"),
+    ("VB1-code-drops-date", "Căn cứ Nghị định số 5/2020/NĐ-CP ngày 01/01/2020;", "Nghị định số 5/2020/NĐ-CP", VB,
+     "Nghị định số 5/2020/NĐ-CP"),
+    ("S1-form-not-doc", "Nộp Giấy đề nghị đăng ký tập sự hành nghề công chứng.",
+     "Giấy đề nghị đăng ký tập sự hành nghề công chứng", VB, None),
+    ("S1-template-not-doc", "Theo Mẫu số 58 Phụ lục V.", "Mẫu số 58 Phụ lục V", VB, None),
+    ("S4-unnumbered-decision", "Ban hành Quyết định đặc xá.", "Quyết định đặc xá", VB, None),
+    ("VB1-old-style-code", "Theo Quyết định số 595-TTg về việc.", "Quyết định số 595-TTg", VB, "Quyết định số 595-TTg"),
+    ("S4-unnumbered-decision-lower", "Ra quyết định áp dụng biện pháp hành chính.",
+     "quyết định áp dụng biện pháp hành chính", VB, None),
+    ("S4-common-noun-agency", "Chuyển đến bệnh viện gần nhất.", "bệnh viện", CQ, None),
+    ("S4-lowercase-system-name", "Báo ủy ban nhân dân cấp tỉnh.", "ủy ban nhân dân cấp tỉnh", CQ,
+     "ủy ban nhân dân cấp tỉnh"),
+    ("S4-mission-kind", "Gửi Cơ quan đại diện Việt Nam ở nước ngoài.", "Cơ quan đại diện Việt Nam ở nước ngoài", CQ,
+     None),
+    ("S4-sector-inspectorate", "Thanh tra chuyên ngành kiểm tra.", "Thanh tra chuyên ngành", CQ, None),
+    ("S4-named-inspectorate", "Thanh tra Chính phủ kiểm tra.", "Thanh tra Chính phủ", CQ, "Thanh tra Chính phủ"),
 ]
 
 
@@ -110,6 +144,26 @@ class View3ClauseTest(unittest.TestCase):
         result = aggregate_triview_consensus(text, "", [run, run, run])
         self.assertEqual([e["label"] for e in result["entities"]], [VB])
         self.assertIn("nested_in_document", [n["negative_type"] for n in result["hard_negatives"]])
+
+
+class SpanAlignmentTest(unittest.TestCase):
+    @staticmethod
+    def _parse(text: str, spans: list[tuple[str, str]]) -> list[tuple[str, int]]:
+        raw = json.dumps({"entities": [{"text": t, "label": lab} for t, lab in spans]}, ensure_ascii=False)
+        return [(e["text"], e["start"]) for e in parse_json_entity_response(raw, text)]
+
+    def test_extraction_spacing_in_source_text(self):
+        text = "Đề nghị Bộ trưởng Bộ Tư   pháp miễn nhiệm."
+        self.assertEqual(self._parse(text, [("Bộ Tư pháp", CQ)]), [("Bộ Tư   pháp", 18)])
+
+    def test_every_mention_of_a_returned_name_is_tagged(self):
+        text = "Bộ Công an, Bộ trưởng Bộ Công an xem xét."
+        self.assertEqual(self._parse(text, [("Bộ Công an", CQ)]), [("Bộ Công an", 0), ("Bộ Công an", 22)])
+
+    def test_repeat_skips_law_titles_and_longer_names(self):
+        text = "Căn cứ Luật Tổ chức Chính phủ; Bộ Tư pháp Hoa Kỳ; theo đề nghị của Chính phủ và Bộ Tư pháp."
+        found = self._parse(text, [("Chính phủ", CQ), ("Bộ Tư pháp", CQ)])
+        self.assertEqual(found, [("Chính phủ", text.rindex("Chính phủ")), ("Bộ Tư pháp", text.rindex("Bộ Tư pháp"))])
 
 
 class ZeroShotPurityTest(unittest.TestCase):

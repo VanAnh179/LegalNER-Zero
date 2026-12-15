@@ -225,6 +225,8 @@ def benchmark_gliner_backbone(
         "pred_counts": {"CO_QUAN": pred_counts["CO_QUAN"], "VAN_BAN": pred_counts["VAN_BAN"], "total": sum(pred_counts.values())},
         "scores": results,
         "micro": micro,
+        # Popped by main() and written to --predictions-out, so scores can be re-checked independently.
+        "_predictions": {seg: sorted(spans) for seg, spans in pred_map.items()},
     }
 
 
@@ -257,6 +259,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--merge-inputs", nargs="+", type=Path, help="Merge partial per-model JSON reports")
     parser.add_argument("--out", type=Path, default=Path("outputs/v2/smoke_gliner_silver_dev.json"))
+    parser.add_argument(
+        "--predictions-out",
+        type=Path,
+        help="Optional JSONL with every model's predicted spans per segment",
+    )
     args = parser.parse_args(argv)
 
     silver_dev = _read_jsonl(args.silver_dev)
@@ -281,6 +288,28 @@ def main(argv: list[str] | None = None) -> None:
             except Exception as exc:
                 reports.append({"model_id": model_id, "error": repr(exc)})
         report = build_smoke_report(args.silver_dev, silver_dev, args.threshold, reports)
+
+    prediction_rows = []
+    for model_report in report["models"]:
+        predictions = model_report.pop("_predictions", None) if isinstance(model_report, dict) else None
+        if predictions is None:
+            continue
+        text_by_id = {row["segment_id"]: row["text"] for row in silver_dev}
+        for segment_id, spans in predictions.items():
+            prediction_rows.append(
+                {
+                    "model_id": model_report["model_id"],
+                    "segment_id": segment_id,
+                    "entities": [
+                        {"start": s, "end": e, "label": lab, "text": text_by_id[segment_id][s:e]} for s, e, lab in spans
+                    ],
+                }
+            )
+    if args.predictions_out and prediction_rows:
+        args.predictions_out.parent.mkdir(parents=True, exist_ok=True)
+        with args.predictions_out.open("w", encoding="utf-8") as handle:
+            for row in prediction_rows:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

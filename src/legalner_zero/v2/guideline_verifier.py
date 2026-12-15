@@ -28,7 +28,8 @@ _KHAU_HIEU = r"độc\s+lập\s*[-–—]\s*tự\s+do(?:\s*[-–—]\s*hạnh\s+
 _AGENCY_TITLES = (
     r"(?:phó\s+)?(?:tổng\s+cục\s+trưởng|tổng\s+giám\s+đốc|tổng\s+thanh\s+tra|thủ\s+tướng|chủ\s+tịch|"
     r"chủ\s+nhiệm|cục\s+trưởng|vụ\s+trưởng|giám\s+đốc(?!\s+thẩm)|viện\s+trưởng|bộ\s+trưởng|chánh\s+án|"
-    r"chánh\s+thanh\s+tra|chánh\s+văn\s+phòng|thống\s+đốc)|thứ\s+trưởng|người\s+đứng\s+đầu"
+    r"chánh\s+thanh\s+tra|chánh\s+văn\s+phòng|thống\s+đốc|(?:tổng\s+)?bí\s+thư)|thứ\s+trưởng|người\s+đứng\s+đầu|"
+    r"ủy\s+viên|thủ\s+trưởng"
 )
 # "Liên" is dropped only in "Liên Bộ"; "Liên đoàn", "Liên hợp quốc" are names.
 CO_QUAN_TITLE_PREFIX_RE = re.compile(
@@ -92,9 +93,32 @@ CO_QUAN_EXCLUSIONS = frozenset(
         "hải quan", "ủy ban", "bộ", "các bộ", "cơ quan ngang bộ", "bộ, cơ quan ngang bộ", "bộ, ngành",
         "bộ, ngành, địa phương", "sở, ban, ngành", "ban, ngành", "cấp", "các cấp", "ngành", "các ngành",
         "tổng cục", "cục", "chi cục", "vụ", "viện", "sở", "phòng", "ban chỉ đạo", "ban thư ký",
-        "chánh văn phòng",
+        "chánh văn phòng", "ban", "các ban", "trung ương đảng", "chính quyền", "các cấp chính quyền",
+        "chính quyền các cấp", "chính quyền địa phương", "đơn vị sự nghiệp", "trung tâm", "thanh tra",
+        "thanh tra chuyên ngành",
     }
 )
+# Section 4: "cơ quan đại diện (Việt Nam) (ở nước ngoài)" is a kind of mission, not one named mission.
+CO_QUAN_REPRESENTATIVE_RE = re.compile(
+    r"^(?:các\s+)?cơ\s+quan\s+đại\s+diện(?:\s+(?:ngoại\s+giao|lãnh\s+sự|của))*(?:\s+(?:nước\s+)?"
+    r"(?:cộng\s+hòa\s+xã\s+hội\s+chủ\s+nghĩa\s+)?việt\s+nam)?(?:\s+(?:ở|tại)\s+nước\s+ngoài)?$",
+    re.IGNORECASE,
+)
+# Section 4: a name written all in lowercase from its first letter is a common noun ("bệnh viện",
+# "tổ chức tín dụng", "ngân sách nhà nước"), except the people's committee/court/procuracy system names.
+CO_QUAN_LOWER_SYSTEM_RE = re.compile(
+    r"^(?:ủy\s+ban\s+nhân\s+dân|tòa\s+án\s+nhân\s+dân|viện\s+kiểm\s+sát\s+nhân\s+dân)(?![^\W\d_])", re.IGNORECASE
+)
+# Section 4: an all-lowercase "cơ quan ..." names a function ("cơ quan bảo hiểm xã hội"), not an agency.
+CO_QUAN_LOWER_FUNCTION_RE = re.compile(r"^(?:các\s+|những\s+)?cơ\s+quan(?:\s|$)", re.IGNORECASE)
+# Section 1: a database or information system is neither an agency nor a document.
+NOT_AGENCY_OR_DOC_RE = re.compile(r"^(?:các\s+)?(?:cơ\s+sở\s+dữ\s+liệu|hệ\s+thống\s+thông\s+tin)(?![^\W\d_])", re.IGNORECASE)
+
+
+def _is_bare_type_list(text: str) -> bool:
+    """Section 4 / CO_QUAN 8: a list made only of bare type words ("Bộ, ban, ngành, cơ quan, đơn vị")."""
+    parts = [p for p in re.split(r"\s*(?:,|;|/|\bvà\b|\bhoặc\b)\s*", text) if p]
+    return len(parts) > 1 and all(p in CO_QUAN_EXCLUSIONS for p in parts)
 
 VAN_BAN_EXCLUSIONS = frozenset(
     {
@@ -107,8 +131,13 @@ VAN_BAN_EXCLUSIONS = frozenset(
 
 # C10 and Section 1: administrative papers are never VAN_BAN.
 VAN_BAN_NON_NORM_PREFIX_RE = re.compile(
-    r"^(?:công\s+điện|công\s+văn|báo\s+cáo|thông\s+báo|tờ\s+trình|văn\s+bằng\s+bảo\s+hộ|bản\s+án|hồ\s+sơ)(?![^\W\d_])", re.IGNORECASE
+    r"^(?:công\s+điện|công\s+văn|báo\s+cáo|thông\s+báo|tờ\s+trình|văn\s+bằng\s+bảo\s+hộ|bản\s+án|hồ\s+sơ"
+    r"|giấy|mẫu|phiếu|đơn|tờ\s+khai|công\s+báo|biên\s+bản|chứng\s+chỉ|thẻ|sổ)(?![^\W\d_])",
+    re.IGNORECASE,
 )
+# Section 4: an individual decision or directive with neither number nor date ("quyết định đặc xá",
+# "quyết định áp dụng biện pháp …") cannot be identified as one document.
+_UNNUMBERED_DECISION_RE = re.compile(r"^(?:quyết\s+định|chỉ\s+thị)(?![^\W\d_])", re.IGNORECASE)
 _BARE_NUMBER_RE = re.compile(r"^(?:số\s*:?\s*)?\d", re.IGNORECASE)
 NON_NORM_CODE_RE = re.compile(r"^(?:[Ss]ố\s*:?\s*)?\d+(?:/\d{4})?/(?:CĐ|CV|TB|BC|TTr)\b")
 NON_NORM_CONTEXT_RE = re.compile(
@@ -180,6 +209,8 @@ _REFERENCE_LEAD_RE = re.compile(r"(?:căn\s+cứ|theo|tại|của|và)\s*[,:]?\s
 _ISSUING_LEAD_RE = re.compile(r"ban\s+hành\s*$", re.IGNORECASE)
 _DESCRIPTIVE_DECREE_RE = re.compile(rf"^{_DECREE}\s+(?:quy\s+định|hướng\s+dẫn|về\s+việc){_END}", re.IGNORECASE)
 _HAS_DATE_RE = re.compile(_DATE, re.IGNORECASE)
+# VAN_BAN 2: an issuance date or year written right after an unnumbered name belongs to the span.
+_FOLLOWING_DATE_RE = re.compile(rf"^\s+{_DATE}(?!\d)", re.IGNORECASE)
 
 # S4, A4, B5: references that do not identify one document. Only applied when there is no number.
 VAN_BAN_GENERIC_RE = re.compile(
@@ -273,7 +304,15 @@ def _calibrate_co_quan(text: str, start: int, end: int) -> tuple[int, int, tuple
         return _fold(text[start:end])
 
     def excluded() -> bool:
-        return _normalize_text(text[start:end]) in CO_QUAN_EXCLUSIONS or bool(CO_QUAN_GENERIC_RE.match(cur()))
+        norm = _normalize_text(text[start:end])
+        return (
+            norm in CO_QUAN_EXCLUSIONS
+            or bool(CO_QUAN_GENERIC_RE.match(cur()))
+            or _is_bare_type_list(norm)
+            or bool(NOT_AGENCY_OR_DOC_RE.match(cur()))
+            or (CO_QUAN_LOWER_FUNCTION_RE.match(cur()) is not None and cur()[1:] == cur()[1:].lower())
+            or bool(CO_QUAN_REPRESENTATIVE_RE.match(cur()))
+        )
 
     generic = ("co_quan_exclusion", "generic_agency_exclusion")
     if excluded():  # before stripping "Các", so "các cấp" / "các bộ" and B4 bodies stay rejected
@@ -309,6 +348,8 @@ def _calibrate_co_quan(text: str, start: int, end: int) -> tuple[int, int, tuple
         start += inspector.end()  # B6: "Chánh Thanh tra Sở X" -> "Sở X"
     if excluded() or CO_QUAN_TITLE_ONLY_RE.fullmatch(cur()):
         return start, end, generic
+    if cur()[:1].islower() and not CO_QUAN_LOWER_SYSTEM_RE.match(cur()):
+        return start, end, generic
     return start, end, None
 
 
@@ -331,7 +372,7 @@ def _calibrate_van_ban(
         return start, end, ("index_only", "clause_index_only")
 
     before = _fold(text[:start])
-    if VAN_BAN_NON_NORM_PREFIX_RE.match(cur()) or NON_NORM_CODE_RE.match(cur()):
+    if VAN_BAN_NON_NORM_PREFIX_RE.match(cur()) or NON_NORM_CODE_RE.match(cur()) or NOT_AGENCY_OR_DOC_RE.match(cur()):
         return start, end, ("non_normative_doc_type", "non_normative_doc")
     if _BARE_NUMBER_RE.match(cur()):
         if NON_NORM_CONTEXT_RE.search(before):  # C10: only the number of a công điện / công văn
@@ -399,6 +440,12 @@ def _calibrate_van_ban(
                 return start, end, rejection
         if _DESCRIPTIVE_DECREE_RE.match(cur()) and not _HAS_DATE_RE.search(cur()):
             return start, end, rejection
+        if not _HAS_DATE_RE.search(cur()):
+            following = _FOLLOWING_DATE_RE.match(_fold(text[end:]))
+            if following:
+                end += following.end()  # VAN_BAN 2: keep the issuance date the model left out
+            elif _UNNUMBERED_DECISION_RE.match(cur()) and not re.search(r"\d", cur()):
+                return start, end, rejection
     return start, end, None
 
 

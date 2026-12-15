@@ -33,9 +33,10 @@ ZERO_SHOT_GUIDELINE_SPEC = {
         "boundaries": (
             "Lấy cả cụm tên từ từ loại đến hết tên, kể cả dấu phẩy và 'và' thuộc cùng một tên; giữ cấp và địa danh. "
             "Tên đơn vị trực thuộc là MỘT span, không gán thêm cấp trên nằm trong tên. "
-            "BỎ chức danh đứng trước tên (Bộ trưởng, Thứ trưởng, Thủ tướng, Phó Thủ tướng, Tổng cục trưởng, "
+            "Chức danh đứng trước tên cơ quan (Bộ trưởng, Thứ trưởng, Thủ tướng, Phó Thủ tướng, Tổng cục trưởng, "
             "Cục trưởng, Vụ trưởng, Chánh Thanh tra, Chánh Văn phòng, Chánh án, Viện trưởng, Chủ tịch, Giám đốc, "
-            "Người đứng đầu); bỏ 'Các/những' đứng đầu và phần mô tả chức năng đi sau tên. "
+            "Người đứng đầu) KHÔNG làm mất thực thể: bỏ chữ chức danh nhưng VẪN GÁN tên cơ quan ngay sau nó; "
+            "bỏ 'Các/những' đứng đầu và phần mô tả chức năng đi sau tên. "
             "BỎ 'Liên' trong 'Liên Bộ', bỏ quốc hiệu/khóa/kỳ họp đi sau tên (giữ 'Việt Nam' nếu thuộc tên chính thức). "
             "Nếu có 'X thuộc Y' mà X là tên riêng thì tách 2 span X và Y; nếu X là cụm chung thì chỉ lấy Y. "
             "Liệt kê có từ loại mới thì tách từng span; không có từ loại mới thì vẫn là một tên. "
@@ -45,7 +46,8 @@ ZERO_SHOT_GUIDELINE_SPEC = {
             "Tên hệ thống cơ quan đứng riêng (Tòa án nhân dân, Viện kiểm sát nhân dân, Công đoàn) vẫn gán."
         ),
         "do_not_tag": (
-            "KHÔNG gán doanh nghiệp, công ty, ngân hàng thương mại, tên người, chức danh đứng riêng; "
+            "KHÔNG gán doanh nghiệp, công ty, ngân hàng thương mại, tên người, chức danh đứng riêng không kèm "
+            "tên cơ quan; "
             "KHÔNG gán cụm chung chỉ chức năng/loại không có tên riêng (cơ quan, cơ quan có thẩm quyền, "
             "Tòa án có thẩm quyền, cơ quan nhà nước, cơ quan thuế, cơ quan Thuế, tổ chức khác, Nhà nước, ủy ban, "
             "Trung ương, địa phương, Hải quan); "
@@ -139,6 +141,9 @@ def build_teacher_zero_shot_messages(vi_text: str, heading: str = "") -> list[di
         f"2) VAN_BAN: {ZERO_SHOT_GUIDELINE_SPEC['VAN_BAN']['definition']}\n"
         f"   - Ranh giới: {ZERO_SHOT_GUIDELINE_SPEC['VAN_BAN']['boundaries']}\n"
         f"   - Loại trừ: {ZERO_SHOT_GUIDELINE_SPEC['VAN_BAN']['do_not_tag']}\n\n"
+        "CÁCH LÀM: Đọc toàn bộ <TARGET_TEXT> từ đầu đến cuối và liệt kê MỌI thực thể, kể cả tên xuất hiện "
+        "nhiều lần, tên nằm trong câu giao trách nhiệm, câu căn cứ hoặc danh sách dài. Các mục Loại trừ chỉ "
+        "áp dụng đúng những trường hợp đã nêu; không bỏ sót tên cơ quan hay văn bản xác định được.\n\n"
         "RÀNG BUỘC ĐẦU RA:\n"
         "- Trả về DUY NHẤT một đối tượng JSON hợp lệ dạng:\n"
         '  {"entities": [{"text": "<cụm nguyên văn trong TARGET_TEXT>", "label": "CO_QUAN|VAN_BAN", "en_gloss": "<tên tiếng Anh tương ứng ngắn gọn>"}]}\n'
@@ -219,8 +224,41 @@ def _extract_json_payload(raw_output: str) -> dict | list | None:
     return None
 
 
+# A repeated name inside the title of a law ("Luật Tổ chức Chính phủ") is not a separate mention.
+_DOC_TITLE_LEAD_RE = re.compile(
+    r"(?:^|[^\w])(?:bộ\s+luật|luật|pháp\s+lệnh|nghị\s+định|nghị\s+quyết|thông\s+tư|quyết\s+định|chỉ\s+thị|hiến\s+pháp)"
+    r"(?![^\W\d_])(?:(?!\b(?:của|do)\b)[^,;.:()\n])*$",
+    re.IGNORECASE,
+)
+
+
+def _span_occurrences(source_text: str, span_text: str) -> list[tuple[int, int]]:
+    """Occurrences of `span_text` in `source_text`, tolerant to runs of whitespace (PDF extraction spacing)."""
+    pattern = r"\s+".join(re.escape(token) for token in span_text.split())
+    return [(m.start(), m.end()) for m in re.finditer(pattern, source_text)]
+
+
+# The next word continues a longer name: a capitalised word or an administrative level/place word.
+_NAME_CONTINUES_RE = re.compile(
+    r"\s+(?:[A-ZĐÀ-Ỹ]|(?:cấp|tỉnh|huyện|xã|quận|phường|thị\s+xã|thành\s+phố|trung\s+ương)(?![^\W\d_]))"
+)
+
+
+def _is_standalone_mention(source_text: str, start: int, end: int, label: str) -> bool:
+    """True if a repeated mention is a whole name on its own, not part of a longer name or a law title."""
+    before = source_text[start - 1] if start > 0 else " "
+    after = source_text[end] if end < len(source_text) else " "
+    if before.isalnum() or after.isalnum() or _NAME_CONTINUES_RE.match(source_text, end):
+        return False
+    return not (label == "CO_QUAN" and _DOC_TITLE_LEAD_RE.search(source_text[:start]))
+
+
 def parse_json_entity_response(raw_output: str, source_text: str) -> list[dict]:
-    """Parse JSON entity predictions and align verbatim spans left-to-right onto `source_text`."""
+    """Parse JSON entity predictions and align verbatim spans left-to-right onto `source_text`.
+
+    Every further mention of a returned name is tagged too: the teacher tends to list a name once
+    even when the guideline asks for each mention.
+    """
     payload = _extract_json_payload(raw_output)
     if payload is None:
         return []
@@ -232,6 +270,17 @@ def parse_json_entity_response(raw_output: str, source_text: str) -> list[dict]:
     results: list[dict] = []
     occupied: list[tuple[int, int]] = []
 
+    def free(start: int, end: int) -> bool:
+        return not any(min(end, b) > max(start, a) for a, b in occupied)
+
+    def add(start: int, end: int, label: str, en_gloss: object) -> None:
+        occupied.append((start, end))
+        entry = {"start": start, "end": end, "text": source_text[start:end], "label": label}
+        if isinstance(en_gloss, str) and en_gloss.strip():
+            entry["en_gloss"] = en_gloss.strip()
+        results.append(entry)
+
+    returned: list[tuple[str, str, object]] = []
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -242,37 +291,20 @@ def parse_json_entity_response(raw_output: str, source_text: str) -> list[dict]:
         span_text = span_text.strip()
         if not span_text:
             continue
-
-        # Search from current cursor first to preserve left-to-right multiple occurrences, then fallback to full text.
-        idx = source_text.find(span_text, cursor)
-        if idx < 0:
-            idx = source_text.find(span_text)
-        if idx < 0:
+        found = [(a, b) for a, b in _span_occurrences(source_text, span_text) if free(a, b)]
+        if not found:
             continue
-        end = idx + len(span_text)
-        if any(min(end, b) > max(idx, a) for a, b in occupied):
-            alt = source_text.find(span_text, end)
-            while alt >= 0:
-                alt_end = alt + len(span_text)
-                if not any(min(alt_end, b) > max(alt, a) for a, b in occupied):
-                    idx, end = alt, alt_end
-                    break
-                alt = source_text.find(span_text, alt + 1)
-            else:
-                continue
-
-        occupied.append((idx, end))
+        # Prefer the first free standalone mention at or after the cursor to keep left-to-right order.
+        preferred = [(a, b) for a, b in found if _is_standalone_mention(source_text, a, b, label)] or found
+        start, end = next(((a, b) for a, b in preferred if a >= cursor), preferred[0])
+        add(start, end, label, item.get("en_gloss"))
         cursor = max(cursor, end)
-        entry = {
-            "start": idx,
-            "end": end,
-            "text": source_text[idx:end],
-            "label": label,
-        }
-        en_gloss = item.get("en_gloss")
-        if isinstance(en_gloss, str) and en_gloss.strip():
-            entry["en_gloss"] = en_gloss.strip()
-        results.append(entry)
+        returned.append((span_text, label, item.get("en_gloss")))
+
+    for span_text, label, en_gloss in returned:
+        for start, end in _span_occurrences(source_text, span_text):
+            if free(start, end) and _is_standalone_mention(source_text, start, end, label):
+                add(start, end, label, en_gloss)
 
     results.sort(key=lambda r: (r["start"], r["end"], r["label"]))
     return results
