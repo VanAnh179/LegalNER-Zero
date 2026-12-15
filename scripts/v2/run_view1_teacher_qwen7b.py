@@ -359,11 +359,19 @@ def run_distillation(
         if [(r["split"], r["segment_id"]) for r in replay_rows] != expected:
             raise ValueError("replay rows do not match the candidate segments and order")
         n_train = len(train_candidates)
-        train_runs = [r["runs"] for r in replay_rows[:n_train]]
-        dev_runs = [r["runs"] for r in replay_rows[n_train:]]
         if all("raw_text" in r for r in replay_rows):
+            # Re-parse the model's own answers so fixes to View 1 span alignment apply too.
+            texts = [r["text"] for r in train_candidates + dev_candidates]
+            all_runs = [
+                [parse_json_entity_response(raw, text) for raw in row["raw_text"]]
+                for row, text in zip(replay_rows, texts, strict=True)
+            ]
+            train_runs, dev_runs = all_runs[:n_train], all_runs[n_train:]
             train_raw = [r["raw_text"] for r in replay_rows[:n_train]]
             dev_raw = [r["raw_text"] for r in replay_rows[n_train:]]
+        else:
+            train_runs = [r["runs"] for r in replay_rows[:n_train]]
+            dev_runs = [r["runs"] for r in replay_rows[n_train:]]
     elif dry_run:
         train_runs = _mock_teacher_runs(train_candidates, int(config["self_consistency_runs"]))
         dev_runs = _mock_teacher_runs(dev_candidates, int(config["self_consistency_runs"]))

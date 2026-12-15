@@ -165,6 +165,14 @@ class SpanAlignmentTest(unittest.TestCase):
         found = self._parse(text, [("Chính phủ", CQ), ("Bộ Tư pháp", CQ)])
         self.assertEqual(found, [("Chính phủ", text.rindex("Chính phủ")), ("Bộ Tư pháp", text.rindex("Bộ Tư pháp"))])
 
+    def test_lowercase_accented_next_word_does_not_extend_a_name(self):
+        # "đã", "ở", "để" start with lowercase letters that a character range like "À-Ỹ" also covers.
+        text = "Bộ luật tố tụng dân sự đã được sửa đổi theo Luật sửa đổi của Bộ luật\n  tố tụng dân sự hay không."
+        found = self._parse(text, [("Bộ luật\n  tố tụng dân sự", VB)])
+        self.assertEqual(found, [("Bộ luật tố tụng dân sự", 0), ("Bộ luật\n  tố tụng dân sự", text.rindex("Bộ luật"))])
+        text = "Gửi Bộ Tư pháp để xem xét; Bộ Tư pháp ở Hà Nội."
+        self.assertEqual(self._parse(text, [("Bộ Tư pháp", CQ)]), [("Bộ Tư pháp", 4), ("Bộ Tư pháp", 27)])
+
 
 class ZeroShotPurityTest(unittest.TestCase):
     def test_document_text_may_contain_marker_words(self):

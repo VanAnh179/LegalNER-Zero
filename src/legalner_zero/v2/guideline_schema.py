@@ -239,16 +239,24 @@ def _span_occurrences(source_text: str, span_text: str) -> list[tuple[int, int]]
 
 
 # The next word continues a longer name: a capitalised word or an administrative level/place word.
-_NAME_CONTINUES_RE = re.compile(
-    r"\s+(?:[A-ZĐÀ-Ỹ]|(?:cấp|tỉnh|huyện|xã|quận|phường|thị\s+xã|thành\s+phố|trung\s+ương)(?![^\W\d_]))"
+# Capitals are tested with str.isupper(): a character range such as "À-Ỹ" also holds lowercase
+# Vietnamese letters (đ, ở, ấ …), which made "Bộ luật X đã …" look like part of a longer name.
+_NEXT_LETTER_RE = re.compile(r"\s+([^\W\d_])")
+_LEVEL_WORD_RE = re.compile(
+    r"\s+(?:cấp|tỉnh|huyện|xã|quận|phường|thị\s+xã|thành\s+phố|trung\s+ương)(?![^\W\d_])"
 )
+
+
+def _name_continues(source_text: str, end: int) -> bool:
+    letter = _NEXT_LETTER_RE.match(source_text, end)
+    return bool(letter and letter.group(1).isupper()) or bool(_LEVEL_WORD_RE.match(source_text, end))
 
 
 def _is_standalone_mention(source_text: str, start: int, end: int, label: str) -> bool:
     """True if a repeated mention is a whole name on its own, not part of a longer name or a law title."""
     before = source_text[start - 1] if start > 0 else " "
     after = source_text[end] if end < len(source_text) else " "
-    if before.isalnum() or after.isalnum() or _NAME_CONTINUES_RE.match(source_text, end):
+    if before.isalnum() or after.isalnum() or _name_continues(source_text, end):
         return False
     return not (label == "CO_QUAN" and _DOC_TITLE_LEAD_RE.search(source_text[:start]))
 
