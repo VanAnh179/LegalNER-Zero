@@ -12,6 +12,7 @@ from legalner_zero.v2.gliner_training import (
     TRAIN_MODES,
     build_gliner_training_dataset,
     get_label_maps,
+    resolve_batch_span_weights,
     sha256_file,
     tune_per_label_thresholds,
     verify_not_human_eval_split,
@@ -37,43 +38,114 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def _compute_hard_negative_penalty(
-    model,
-    batch_inputs: dict,
+def _create_gliner_collator(model):
+    """Instantiate a span data collator compatible with gliner 0.2.20+ (including 0.2.30) and legacy versions."""
+    collator_cls = getattr(model, "data_collator_class", None)
+    if collator_cls is None:
+        import gliner.data_processing.collator as gliner_collator
+
+        for name in ("UniEncoderSpanDataCollator", "SpanDataCollator", "DataCollator"):
+            collator_cls = getattr(gliner_collator, name, None)
+            if collator_cls is not None:
+                break
+    if collator_cls is None:
+        raise ImportError("Could not locate a compatible GLiNER span data collator class")
+    return collator_cls(
+        model.config,
+        data_processor=model.data_processor,
+        return_id_to_classes=True,
+        prepare_labels=True,
+    )
+
+
+def _collate_gliner_batch(collator, batch_recs: list[dict], all_label_texts: list[str]) -> dict:
+    """Collate a batch with explicit per-sample entity labels so GLiNER never shuffles or drops classes."""
+    gliner_batch = [
+        {
+            "tokenized_text": r["tokenized_text"],
+            "ner": r["ner"],
+            "ner_labels": all_label_texts,
+        }
+        for r in batch_recs
+    ]
+    per_sample_types = [all_label_texts for _ in batch_recs]
+    try:
+        return collator(gliner_batch, entity_types=per_sample_types)
+    except TypeError:
+        return collator(gliner_batch)
+
+
+def _compute_weighted_span_loss(
+    outputs,
+    batch_labels,
+    span_mask,
     batch_records: list[dict],
-    label_to_idx: dict[str, int],
+    id_to_classes,
     *,
-    device,
+    hard_neg_weight: float = 0.0,
 ):
-    """Penalize positive span logits at exact hard-negative token spans (start, width, label)."""
+    """Compute exact per-span weighted BCE loss and hard-negative penalty from a single forward pass.
+
+    Each positive span (b, tok_start, width, cls_idx) receives its own tier/class weight
+    (e.g. high=1.0, medium=0.5, VAN_BAN x2.0) without batch averaging or cross-class spillover.
+    Each hard-negative span receives weight (1.0 + hard_neg_weight) at the exact class channel
+    mapped from ``id_to_classes`` on the same forward-pass logits (identical dropout mask).
+    """
     import torch
     import torch.nn.functional as F
 
-    # Try calling the underlying span scorer directly to obtain raw logits of shape (B, L, K, C).
-    outputs = model.model(**batch_inputs)
     logits = getattr(outputs, "logits", None)
     if logits is None or logits.ndim != 4:
-        return None, 0
+        raise RuntimeError(
+            f"Expected 4D span logits (B, L, K, C) from GLiNER forward pass, got {None if logits is None else tuple(logits.shape)}"
+        )
 
     b_size, max_len, max_width, num_classes = logits.shape
-    neg_logits = []
-    for b_idx, rec in enumerate(batch_records):
-        if b_idx >= b_size:
-            break
-        for hn in rec.get("hard_negatives", []):
-            ts = int(hn["tok_start"])
-            te = int(hn["tok_end"])
-            width = te - ts
-            cls_idx = label_to_idx.get(hn["label_text"])
-            if cls_idx is None or not (0 <= ts < max_len and 0 <= width < max_width and 0 <= cls_idx < num_classes):
-                continue
-            neg_logits.append(logits[b_idx, ts, width, cls_idx])
+    span_mask_cpu = span_mask.detach().to("cpu", dtype=torch.bool).view(b_size, max_len, max_width)
+    labels_cpu = batch_labels.detach().to("cpu").view(b_size, max_len, max_width, num_classes)
 
-    if not neg_logits:
-        return None, 0
-    stacked = torch.stack(neg_logits)
-    zeros = torch.zeros_like(stacked)
-    return F.binary_cross_entropy_with_logits(stacked, zeros), len(neg_logits)
+    pos_updates, hn_updates = resolve_batch_span_weights(
+        batch_records,
+        id_to_classes,
+        max_len=max_len,
+        max_width=max_width,
+        num_classes=num_classes,
+        hard_neg_weight=hard_neg_weight,
+    )
+
+    elem_weights_cpu = torch.ones((b_size, max_len, max_width, num_classes), dtype=torch.float32)
+    hn_mask_cpu = torch.zeros((b_size, max_len, max_width, num_classes), dtype=torch.bool)
+
+    for b_idx, ts, width, cls_idx, weight in pos_updates:
+        if bool(span_mask_cpu[b_idx, ts, width]) and float(labels_cpu[b_idx, ts, width, cls_idx]) > 0.5:
+            elem_weights_cpu[b_idx, ts, width, cls_idx] = weight
+
+    hn_applied = 0
+    for b_idx, ts, width, cls_idx, weight in hn_updates:
+        if bool(span_mask_cpu[b_idx, ts, width]) and float(labels_cpu[b_idx, ts, width, cls_idx]) < 0.5:
+            elem_weights_cpu[b_idx, ts, width, cls_idx] = weight
+            hn_mask_cpu[b_idx, ts, width, cls_idx] = True
+            hn_applied += 1
+
+    labels_4d = labels_cpu.to(device=logits.device, dtype=logits.dtype)
+    span_mask_3d = span_mask_cpu.to(device=logits.device, dtype=logits.dtype)
+    elem_weights = elem_weights_cpu.to(device=logits.device, dtype=logits.dtype)
+    hn_mask = hn_mask_cpu.to(device=logits.device, dtype=logits.dtype)
+    prompt_mask = getattr(outputs, "prompts_embedding_mask", None)
+    if prompt_mask is None:
+        prompt_mask_4d = torch.ones((b_size, 1, 1, num_classes), device=logits.device, dtype=logits.dtype)
+    else:
+        prompt_mask_4d = prompt_mask.view(b_size, 1, 1, num_classes).to(device=logits.device, dtype=logits.dtype)
+
+    per_elem_loss = F.binary_cross_entropy_with_logits(logits, labels_4d, reduction="none")
+    valid_mask = span_mask_3d.unsqueeze(-1) * prompt_mask_4d
+    total_loss = (per_elem_loss * elem_weights * valid_mask).sum()
+
+    if hn_applied > 0:
+        hn_mean_loss = float((per_elem_loss.detach() * hn_mask).sum().cpu()) / hn_applied
+    else:
+        hn_mean_loss = 0.0
+    return total_loss, hn_mean_loss, hn_applied
 
 
 def _predict_row_with_context(
@@ -213,6 +285,8 @@ def train_gliner(
             "mode": mode,
             "backbone": config["backbone"],
             "context_mode": context_mode,
+            "loss_weighting": "per_span_elementwise",
+            "single_forward_pass": True,
             "zero_shot_purity": config["zero_shot_purity"],
             "data_stats": data_stats,
             "silver_dev_segments": len(dev_rows),
@@ -227,7 +301,6 @@ def train_gliner(
 
     import torch
     from gliner import GLiNER
-    from gliner.data_processing.collator import DataCollator
     from transformers import get_cosine_schedule_with_warmup
 
     random.seed(seed)
@@ -241,13 +314,7 @@ def train_gliner(
 
     label_to_text, _ = get_label_maps(label_style)
     all_label_texts = list(label_to_text.values())
-    label_to_idx = {txt: idx for idx, txt in enumerate(all_label_texts)}
-
-    collator = DataCollator(
-        model.config,
-        data_processor=model.data_processor,
-        prepare_labels=True,
-    )
+    collator = _create_gliner_collator(model)
 
     epochs = int(config.get("epochs", 6))
     batch_size = int(config.get("batch_size", 8))
@@ -298,39 +365,35 @@ def train_gliner(
 
         running_loss = 0.0
         running_hn_loss = 0.0
+        hn_batches = 0
         hn_spans_penalized = 0
         num_batches = 0
 
         for step, start in enumerate(range(0, len(records), batch_size), start=1):
             batch_recs = records[start : start + batch_size]
-            gliner_batch = [
-                {
-                    "tokenized_text": r["tokenized_text"],
-                    "ner": r["ner"],
-                    "label": all_label_texts,
-                }
-                for r in batch_recs
-            ]
-            batch_inputs = collator(gliner_batch)
-            batch_inputs = {
+            batch_inputs = _collate_gliner_batch(collator, batch_recs, all_label_texts)
+            id_to_classes = batch_inputs.pop("id_to_classes", None)
+            batch_labels = batch_inputs.pop("labels")
+            span_mask_cpu = batch_inputs["span_mask"]
+            model_inputs = {
                 k: v.to(device) if hasattr(v, "to") else v
                 for k, v in batch_inputs.items()
             }
 
-            outputs = model(**batch_inputs)
-            base_loss = outputs.loss
-            # Apply batch-level sample weight (tier high=1.0/medium=0.5 & VAN_BAN class weight).
-            mean_weight = sum(float(r["sample_weight"]) for r in batch_recs) / len(batch_recs)
-            loss = base_loss * mean_weight
-
-            if hard_neg_weight > 0.0:
-                hn_loss, n_hn = _compute_hard_negative_penalty(
-                    model, batch_inputs, batch_recs, label_to_idx, device=device
-                )
-                if hn_loss is not None:
-                    loss = loss + hard_neg_weight * hn_loss
-                    running_hn_loss += float(hn_loss.detach().cpu())
-                    hn_spans_penalized += n_hn
+            # Single forward pass: reuse outputs.logits for exact per-span weights & hard-negative penalty.
+            outputs = model(**model_inputs)
+            loss, hn_mean_loss, n_hn = _compute_weighted_span_loss(
+                outputs,
+                batch_labels,
+                span_mask_cpu,
+                batch_recs,
+                id_to_classes,
+                hard_neg_weight=hard_neg_weight,
+            )
+            if n_hn > 0:
+                running_hn_loss += hn_mean_loss
+                hn_batches += 1
+                hn_spans_penalized += n_hn
 
             (loss / grad_accum).backward()
             running_loss += float(loss.detach().cpu())
@@ -357,7 +420,7 @@ def train_gliner(
         ep_record = {
             "epoch": epoch,
             "train_loss": round(running_loss / max(num_batches, 1), 6),
-            "hard_neg_loss": round(running_hn_loss / max(num_batches, 1), 6),
+            "hard_neg_loss": round(running_hn_loss / max(hn_batches, 1), 6),
             "hard_neg_spans_penalized": hn_spans_penalized,
             "silver_dev_exact_f1": round(dev_f1, 6),
             "silver_dev_iou_f1": round(ext["micro"]["iou"]["f1"] or 0.0, 6),
@@ -383,6 +446,8 @@ def train_gliner(
         "backbone": config["backbone"],
         "label_style": label_style,
         "context_mode": context_mode,
+        "loss_weighting": "per_span_elementwise",
+        "single_forward_pass": True,
         "device": str(device),
         "zero_shot_purity": config["zero_shot_purity"],
         "data_stats": data_stats,

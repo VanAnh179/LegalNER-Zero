@@ -415,6 +415,82 @@ def build_gliner_training_dataset(
     return records, stats
 
 
+def resolve_batch_span_weights(
+    batch_records: list[dict],
+    id_to_classes: dict[int, str] | list[dict[int, str]] | None,
+    *,
+    max_len: int,
+    max_width: int,
+    num_classes: int,
+    hard_neg_weight: float = 0.0,
+) -> tuple[list[tuple[int, int, int, int, float]], list[tuple[int, int, int, int, float]]]:
+    """Resolve exact per-span (b, tok_start, width, cls_idx, weight) coordinates from collator id_to_classes.
+
+    GLiNER uses 1-based class IDs in ``id_to_classes`` (index ``cid - 1`` along the last axis of ``logits``).
+    Mapping every positive span and every hard-negative span through the batch's own ``id_to_classes``
+    guarantees exact label alignment (even if a collator reorders classes) and eliminates cross-sample
+    or cross-class weight spillover.
+    """
+    if id_to_classes is None:
+        raise ValueError("id_to_classes from GLiNER collator is required to align per-span weights and hard negatives")
+
+    positive_updates: list[tuple[int, int, int, int, float]] = []
+    hard_negative_updates: list[tuple[int, int, int, int, float]] = []
+
+    for b_idx, rec in enumerate(batch_records):
+        if isinstance(id_to_classes, list):
+            if b_idx >= len(id_to_classes):
+                break
+            mapping = id_to_classes[b_idx]
+        else:
+            mapping = id_to_classes
+        if not mapping:
+            continue
+
+        cls_to_idx: dict[str, int] = {}
+        for cid, label_name in mapping.items():
+            idx = int(cid) - 1
+            if 0 <= idx < num_classes:
+                cls_to_idx[str(label_name)] = idx
+
+        ner_items = rec.get("ner", [])
+        span_weights = rec.get("span_weights", [])
+        if len(span_weights) != len(ner_items):
+            raise ValueError(
+                f"Record {rec.get('segment_id', b_idx)!r} has {len(ner_items)} ner spans "
+                f"but {len(span_weights)} span_weights"
+            )
+
+        positive_coords: set[tuple[int, int, int]] = set()
+        for (ts_raw, te_raw, label_text), weight in zip(ner_items, span_weights, strict=True):
+            ts = int(ts_raw)
+            te = int(te_raw)
+            width = te - ts
+            cls_idx = cls_to_idx.get(str(label_text))
+            if cls_idx is None or not (0 <= ts < max_len and 0 <= width < max_width):
+                continue
+            positive_coords.add((ts, width, cls_idx))
+            positive_updates.append((b_idx, ts, width, cls_idx, float(weight)))
+
+        if hard_neg_weight > 0.0:
+            hn_weight = 1.0 + float(hard_neg_weight)
+            seen_hn: set[tuple[int, int, int]] = set()
+            for hn in rec.get("hard_negatives", []):
+                ts = int(hn["tok_start"])
+                te = int(hn["tok_end"])
+                width = te - ts
+                cls_idx = cls_to_idx.get(str(hn["label_text"]))
+                if cls_idx is None or not (0 <= ts < max_len and 0 <= width < max_width):
+                    continue
+                coord = (ts, width, cls_idx)
+                if coord in positive_coords or coord in seen_hn:
+                    continue
+                seen_hn.add(coord)
+                hard_negative_updates.append((b_idx, ts, width, cls_idx, hn_weight))
+
+    return positive_updates, hard_negative_updates
+
+
 def tune_per_label_thresholds(
     gold_map: dict[str, set[tuple[int, int, str]]],
     scored_predictions: dict[str, list[dict]],

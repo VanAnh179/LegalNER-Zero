@@ -69,7 +69,7 @@ def bootstrap_isolated_protobuf7_venv() -> Path:
         log(f"Creating isolated venv with --system-site-packages at {{VENV_DIR}}")
         subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(VENV_DIR)], check=True)
     venv_py = VENV_DIR / "bin" / "python"
-    log("Installing isolated protobuf>=7,<8, gliner, sentencepiece inside venv")
+    log("Installing isolated protobuf>=7,<8, gliner==0.2.30, sentencepiece inside venv")
     subprocess.run(
         [
             str(venv_py),
@@ -90,22 +90,8 @@ def bootstrap_isolated_protobuf7_venv() -> Path:
             "pip",
             "install",
             "--quiet",
-            "--no-deps",
-            "gliner>=0.2.20",
-        ],
-        check=False,
-        timeout=300,
-    )
-    subprocess.run(
-        [
-            str(venv_py),
-            "-m",
-            "pip",
-            "install",
-            "--quiet",
-            "gliner>=0.2.20",
+            "gliner==0.2.30",
             "sentencepiece",
-            "onnxruntime",
             "protobuf>=7.0,<8",
         ],
         check=True,
@@ -125,10 +111,12 @@ def main() -> None:
             str(venv_py),
             "-c",
             "import json, google.protobuf, gliner, torch, transformers; "
+            "from gliner.data_processing.collator import SpanDataCollator; "
             "print(json.dumps({{'torch': torch.__version__, 'cuda': torch.version.cuda, "
             "'gpu_available': torch.cuda.is_available(), "
             "'gpu_name': torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu', "
             "'protobuf': google.protobuf.__version__, 'gliner': gliner.__version__, "
+            "'collator': SpanDataCollator.__name__, "
             "'transformers': transformers.__version__}}))",
         ],
         text=True,
