@@ -50,15 +50,20 @@ def _fmt(value: float | None) -> str:
 
 
 def summary_lines(report: dict) -> list[str]:
-    epr_all = report["epr"].get("all", {})
+    def epr_line(name: str, key: str) -> str:
+        part = report["epr"].get(key, {})
+        return (f"{name} {_fmt(part.get('score'))}  ({part.get('preserved', 0)}/{part.get('checkable', 0)},"
+                f" coverage {_fmt(part.get('coverage'))})")
+
     lines = [
         f"segments {report['segments']} | documents {report['documents']} | entities {report['entities']}",
         f"M-ETA  {_fmt(report['m_eta']['score'])}  ({report['m_eta']['correct']}/{report['m_eta']['evaluated']},"
         f" coverage {_fmt(report['m_eta']['coverage'])})",
-        f"EPR    {_fmt(epr_all.get('score'))}  ({epr_all.get('preserved', 0)}/{epr_all.get('checkable', 0)},"
-        f" coverage {_fmt(epr_all.get('coverage'))})",
-        f"DECR   strict {_fmt(report['decr']['strict'])} | resolved {_fmt(report['decr']['resolved'])}"
-        f"  ({report['decr']['groups_consistent']}/{report['decr']['groups_evaluable']} groups)",
+        epr_line("EPR numbers (primary)  ", "source:code"),
+        epr_line("EPR names (secondary, glossary-dependent)", "source:glossary"),
+        f"DECR   strict {_fmt(report['decr']['strict'])} (primary, descriptive) | resolved"
+        f" {_fmt(report['decr']['resolved'])}  ({report['decr']['groups_consistent']}/"
+        f"{report['decr']['groups_evaluable']} groups)",
     ]
     if "comet" in report:
         lines.append(f"COMET  {_fmt(report['comet']['score'])}  ({report['comet']['segments']} segments with ref)")

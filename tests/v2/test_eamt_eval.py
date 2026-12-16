@@ -195,6 +195,10 @@ class EvalScriptTest(unittest.TestCase):
                 "--comet-model", "fake-da", "--comet-qe-model", "fake-qe",
             ], comet_factory=FakeComet)
             self.assertEqual(report["epr"]["all"]["score"], 1.0)
+            self.assertEqual((report["primary"]["epr_code"], report["primary"]["epr_name"]), (1.0, 1.0))
+            self.assertIsNone(report["primary"]["decr_strict"])
+            lines = script.summary_lines(report)
+            self.assertTrue(any(line.startswith("EPR numbers (primary)") for line in lines))
             self.assertEqual((report["comet"]["score"], report["comet_qe"]["score"]), (0.9, 0.6))
             self.assertNotIn("segment_scores", report["comet"])
             saved = json.loads((tmp / "out" / "report.json").read_text("utf-8"))

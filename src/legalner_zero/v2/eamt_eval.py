@@ -14,13 +14,18 @@ Metrics (all over source entity occurrences unless stated):
 - M-ETA (SemEval-2025 Task 2, Conia et al. 2025): share of entities whose reference translations `en_refs` contain
   at least one string found in the output. Only entities that carry en_refs are evaluated. The official EA-MT score
   is the harmonic mean of M-ETA and COMET (`ea_mt_score`).
-- EPR, entity preservation rate (reference-free, defined for this project): an entity with a document number is
-  preserved when every number appears in the output (Đ/D, case and spaces ignored); any other entity is preserved
-  when one of its term-memory translations appears. Entities with neither are not checkable (see coverage).
+- EPR, entity preservation rate (reference-free, defined for this project, confirmed by the team 16/12): an entity
+  with a document number is preserved when every number appears in the output (Đ/D, case and spaces ignored); any
+  other entity is preserved when one of its term-memory translations appears. Entities with neither are not checkable
+  (see coverage). The primary score is EPR on document numbers (`epr_code`), which needs no glossary; EPR on names
+  (`epr_name`) is secondary: a correct translation spelled differently from the glossary counts as lost, and a system
+  that was given the same glossary as hints is favoured.
 - DECR, document entity consistency rate (reference-free, defined for this project): for each document, every
   source entity seen at least twice forms a group; the group is consistent when all its occurrences are rendered
   by the same candidate (number, term-memory translation or en_ref; the longest match wins). `strict` counts an
   occurrence with no candidate found as inconsistent; `resolved` keeps only groups where every occurrence was found.
+  `strict` is the primary score. DECR is descriptive only (few groups per test set) and says nothing about whether
+  the shared rendering is correct; read it together with EPR.
 - COMET (needs ref) and COMET-QE (reference-free): system mean of segment scores from an injected scorer, so tests
   and offline runs need no model. CometScorer loads Unbabel models through the `unbabel-comet` package.
 
@@ -288,6 +293,17 @@ def evaluate(
         report["comet_qe"] = comet_system(records, comet_qe_scorer, reference_free=True)
     comet = report.get("comet", {}).get("score")
     report["ea_mt_score"] = harmonic_mean(report["m_eta"]["score"], comet)
+    empty = {"score": None, "coverage": None}
+    code, name = report["epr"].get("source:code", empty), report["epr"].get("source:glossary", empty)
+    report["primary"] = {
+        "epr_code": code["score"],
+        "epr_code_coverage": code["coverage"],
+        "epr_name": name["score"],
+        "epr_name_coverage": name["coverage"],
+        "decr_strict": report["decr"]["strict"],
+        "decr_groups": report["decr"]["groups_evaluable"],
+        "note": "epr_code is the primary EPR; epr_name is secondary and glossary-dependent; DECR is descriptive.",
+    }
     return report
 
 
