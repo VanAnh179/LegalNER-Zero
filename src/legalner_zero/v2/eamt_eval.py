@@ -18,8 +18,12 @@ Metrics (all over source entity occurrences unless stated):
   with a document number is preserved when every number appears in the output (Đ/D, case and spaces ignored); any
   other entity is preserved when one of its term-memory translations appears. Entities with neither are not checkable
   (see coverage). The primary score is EPR on document numbers (`epr_code`), which needs no glossary; EPR on names
-  (`epr_name`) is secondary: a correct translation spelled differently from the glossary counts as lost, and a system
-  that was given the same glossary as hints is favoured.
+  (`epr_name`) is secondary. With only a glossary, a correct translation spelled differently counts as lost and a
+  system given the same glossary as hints is favoured. With a `locator` (locate-and-verify, T50 v2), the glossary is
+  only a shortcut: when no glossary translation appears, the locator finds the phrase of the output that renders the
+  entity and verifies it (level, place, number, document type, body type, title leak; en_span_finder.verify_pair).
+  The name is preserved when a verified phrase is found, whatever its spelling; every name becomes checkable. A body
+  named through its head's title ("Bộ trưởng Bộ Tư pháp" -> "Minister of Justice") also counts as preserved.
 - DECR, document entity consistency rate (reference-free, defined for this project): for each document, every
   source entity seen at least twice forms a group; the group is consistent when all its occurrences are rendered
   by the same candidate (number, term-memory translation or en_ref; the longest match wins). `strict` counts an
@@ -43,6 +47,8 @@ import unicodedata
 from legalner_zero.v2.guideline_verifier import DOC_CODE_RE, _normalize_doc_code, _normalize_text
 
 SegmentScorer = Callable[[list[dict]], list[float]]
+# (vi entity, label, system output) -> {"status": "found" | ..., "en": phrase}; "found" means located and verified.
+Locator = Callable[[list[tuple[str, str, str]]], list[Mapping]]
 
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
 
@@ -174,15 +180,46 @@ def _candidates(ent: Mapping, memory: TermMemory | None) -> tuple[str, list[str]
     return "glossary", terms
 
 
+def locate_names(records: Sequence[Mapping], memory: TermMemory | None, locator: Locator) -> None:
+    """Ask the locator about every name entity the glossary does not settle; store the answer in ent["_located"]."""
+    asks: list[tuple[str, str, str]] = []
+    targets: list[dict] = []
+    for rec in records:
+        hyp_norm = normalize_en(rec["hyp"])
+        for ent in rec["entities"]:
+            source, cands = _candidates(ent, memory)
+            if source == "code" or any(contains_term(hyp_norm, t) for t in cands):
+                continue
+            asks.append((ent["text"], ent["label"], rec["hyp"]))
+            targets.append(ent)
+    results = list(locator(asks)) if asks else []
+    if len(results) != len(asks):
+        raise ValueError(f"locator returned {len(results)} results for {len(asks)} entities")
+    from legalner_zero.v2.en_span_finder import fused_title_body
+
+    for ent, result in zip(targets, results):
+        status, reasons = result.get("status"), list(result.get("reasons", []))
+        # "Bộ trưởng Bộ Tư pháp" -> "Minister of Justice": rejected for a glossary, but the body is kept.
+        if (status == "rejected" and ent["label"] == "CO_QUAN" and set(reasons) <= {"title_leak", "body_type_mismatch"}
+                and fused_title_body(ent["text"], result.get("en", ""))):
+            status = "found_fused_title"
+        ent["_located"] = {"status": status, "en": result.get("en", ""), "reasons": reasons}
+
+
 def entity_preserved(ent: Mapping, hyp: str, memory: TermMemory | None) -> tuple[str, bool | None]:
+    """(source, preserved). source: code | glossary | located | unchecked."""
     source, cands = _candidates(ent, memory)
-    if not cands:
-        return "unchecked", None
     if source == "code":
         hyp_code = normalize_code(hyp)
         return source, all(code_in(hyp_code, code) for code in cands)
     hyp_norm = normalize_en(hyp)
-    return source, any(contains_term(hyp_norm, term) for term in cands)
+    if any(contains_term(hyp_norm, term) for term in cands):
+        return "glossary", True
+    if "_located" in ent:
+        return "located", ent["_located"]["status"] in ("found", "found_fused_title")
+    if cands:
+        return "glossary", False
+    return "unchecked", None
 
 
 def epr(records: Sequence[Mapping], memory: TermMemory | None) -> dict:
@@ -190,7 +227,8 @@ def epr(records: Sequence[Mapping], memory: TermMemory | None) -> dict:
     for rec in records:
         for ent in rec["entities"]:
             source, kept = entity_preserved(ent, rec["hyp"], memory)
-            for key in ("all", f"source:{source}", f"label:{ent['label']}"):
+            kind = "kind:code" if source == "code" else "kind:name"
+            for key in ("all", f"source:{source}", f"label:{ent['label']}", kind):
                 counts[key]["entities"] += 1
                 if kept is not None:
                     counts[key]["checkable"] += 1
@@ -218,7 +256,12 @@ def realized_candidate(ent: Mapping, hyp: str, memory: TermMemory | None) -> tup
         return True, "|".join(found) if len(found) == len(cands) else None
     hyp_norm = normalize_en(hyp)
     found = [normalize_en(t) for t in cands if contains_term(hyp_norm, t)]
-    return True, max(found, key=len) if found else None
+    if found:
+        return True, max(found, key=len)
+    located = ent.get("_located")
+    if located is not None:
+        return True, normalize_en(located["en"]) if located["status"] in ("found", "found_fused_title") else None
+    return bool(cands), None
 
 
 def decr(records: Sequence[Mapping], memory: TermMemory | None) -> dict:
@@ -275,7 +318,11 @@ def evaluate(
     *,
     comet_scorer: SegmentScorer | None = None,
     comet_qe_scorer: SegmentScorer | None = None,
+    locator: Locator | None = None,
 ) -> dict:
+    if locator is not None:
+        records = [{**r, "entities": [dict(e) for e in r["entities"]]} for r in records]
+        locate_names(records, memory, locator)
     report: dict = {
         "segments": len(records),
         "documents": len({r["doc_id"] for r in records}),
@@ -283,6 +330,7 @@ def evaluate(
         "entities_by_label": dict(Counter(e["label"] for r in records for e in r["entities"])),
         "segments_with_ref": sum(1 for r in records if r.get("ref")),
         "term_memory_entries": len(memory) if memory else 0,
+        "name_check": "glossary+locate" if locator is not None else "glossary",
         "m_eta": m_eta(records),
         "epr": epr(records, memory),
         "decr": decr(records, memory),
@@ -294,7 +342,7 @@ def evaluate(
     comet = report.get("comet", {}).get("score")
     report["ea_mt_score"] = harmonic_mean(report["m_eta"]["score"], comet)
     empty = {"score": None, "coverage": None}
-    code, name = report["epr"].get("source:code", empty), report["epr"].get("source:glossary", empty)
+    code, name = report["epr"].get("kind:code", empty), report["epr"].get("kind:name", empty)
     report["primary"] = {
         "epr_code": code["score"],
         "epr_code_coverage": code["coverage"],
@@ -302,7 +350,9 @@ def evaluate(
         "epr_name_coverage": name["coverage"],
         "decr_strict": report["decr"]["strict"],
         "decr_groups": report["decr"]["groups_evaluable"],
-        "note": "epr_code is the primary EPR; epr_name is secondary and glossary-dependent; DECR is descriptive.",
+        "name_check": report["name_check"],
+        "note": "epr_code is the primary EPR; epr_name is secondary (glossary only, or glossary shortcut + "
+        "locate-and-verify); DECR is descriptive.",
     }
     return report
 

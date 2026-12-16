@@ -59,8 +59,8 @@ def summary_lines(report: dict) -> list[str]:
         f"segments {report['segments']} | documents {report['documents']} | entities {report['entities']}",
         f"M-ETA  {_fmt(report['m_eta']['score'])}  ({report['m_eta']['correct']}/{report['m_eta']['evaluated']},"
         f" coverage {_fmt(report['m_eta']['coverage'])})",
-        epr_line("EPR numbers (primary)  ", "source:code"),
-        epr_line("EPR names (secondary, glossary-dependent)", "source:glossary"),
+        epr_line("EPR numbers (primary)  ", "kind:code"),
+        epr_line(f"EPR names (secondary, {report.get('name_check', 'glossary')})", "kind:name"),
         f"DECR   strict {_fmt(report['decr']['strict'])} (primary, descriptive) | resolved"
         f" {_fmt(report['decr']['resolved'])}  ({report['decr']['groups_consistent']}/"
         f"{report['decr']['groups_evaluable']} groups)",
@@ -73,7 +73,28 @@ def summary_lines(report: dict) -> list[str]:
     return lines
 
 
-def main(argv: list[str] | None = None, *, comet_factory=CometScorer) -> dict:
+def ner_locator(model_dir: str, *, threshold: float, labse: str, device: str, contrast=()):
+    """Locate-and-verify for EPR names: M1 proposes EN spans sentence by sentence, LaBSE picks, rules verify, and the
+    phrase must be closer to this VI name than to any rival in `contrast` ((vi, label) pairs)."""
+    from find_en_spans import load_embed, load_ner
+
+    from legalner_zero.v2.bitext_align import split_units
+    from legalner_zero.v2.en_span_finder import NerSpanFinder
+
+    ner = load_ner(model_dir, device, threshold)
+
+    def ner_by_sentence(text: str) -> list[dict]:  # GLiNER truncates long inputs
+        out = []
+        for unit in split_units(text):
+            for ent in ner(unit.text):
+                out.append({**ent, "start": ent["start"] + unit.start, "end": ent["end"] + unit.start})
+        return out
+
+    finder = NerSpanFinder(ner_by_sentence, load_embed(labse, device), contrast=list(contrast))
+    return lambda items: [r.as_dict() for r in finder.find_many(items)]
+
+
+def main(argv: list[str] | None = None, *, comet_factory=CometScorer, locator_factory=ner_locator) -> dict:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--hyp-file", type=Path)
@@ -83,6 +104,10 @@ def main(argv: list[str] | None = None, *, comet_factory=CometScorer) -> dict:
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--gpus", type=int, default=0)
     parser.add_argument("--keep-segment-scores", action="store_true", help="write COMET segment scores too")
+    parser.add_argument("--name-locator-model", help="M1 checkpoint: EPR names by locate-and-verify, glossary as shortcut")
+    parser.add_argument("--ner-threshold", type=float, default=0.1)
+    parser.add_argument("--labse", default="sentence-transformers/LaBSE")
+    parser.add_argument("--device", default="cuda")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
 
@@ -93,7 +118,15 @@ def main(argv: list[str] | None = None, *, comet_factory=CometScorer) -> dict:
     comet_qe = (
         comet_factory(args.comet_qe_model, batch_size=args.batch_size, gpus=args.gpus) if args.comet_qe_model else None
     )
-    report = evaluate(records, memory, comet_scorer=comet, comet_qe_scorer=comet_qe)
+    contrast = [(e["text"], e["label"]) for r in records for e in r["entities"]]
+    if args.glossary:
+        contrast += [(p["vi"], p["label"]) for p in _read_jsonl(args.glossary)]
+    locator = (
+        locator_factory(args.name_locator_model, threshold=args.ner_threshold, labse=args.labse, device=args.device,
+                        contrast=contrast)
+        if args.name_locator_model else None
+    )
+    report = evaluate(records, memory, comet_scorer=comet, comet_qe_scorer=comet_qe, locator=locator)
     if not args.keep_segment_scores:
         for key in ("comet", "comet_qe"):
             report.get(key, {}).pop("segment_scores", None)
@@ -103,6 +136,7 @@ def main(argv: list[str] | None = None, *, comet_factory=CometScorer) -> dict:
         **({"glossary": {"name": args.glossary.name, "sha256": _sha256(args.glossary)}} if args.glossary else {}),
         "comet_model": args.comet_model,
         "comet_qe_model": args.comet_qe_model,
+        "name_locator_model": args.name_locator_model,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")

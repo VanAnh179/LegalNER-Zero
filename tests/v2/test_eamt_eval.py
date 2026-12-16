@@ -117,6 +117,38 @@ class EntityMetricsTest(unittest.TestCase):
         self.assertEqual((result["all"]["preserved"], result["all"]["checkable"]), (4, 4))
         self.assertAlmostEqual(result["all"]["coverage"], 4 / 5)
 
+    def test_locator_checks_the_names_the_glossary_does_not_settle(self):
+        asked = []
+        records = self.records + prepare_records([
+            _row("D/3:SEG_1", "Sở Tư pháp báo cáo.", "The Justice Department reports.",
+                 [_ent("Sở Tư pháp báo cáo.", "Sở Tư pháp", CQ)]),
+        ])
+
+        def locator(items):
+            asked.extend(items)
+            answers = {"The Ministry of Justice works with the Department.": {
+                           "status": "rejected", "en": "Ministry of Justice", "reasons": ["body_type_mismatch"]},
+                       "The Justice Department reports.": {"status": "found", "en": "Justice Department"}}
+            return [answers[hyp] for _, _, hyp in items]
+
+        report = evaluate(records, MEMORY, locator=locator)
+        # numbers and glossary hits (MEMORY knows "Justice Ministry") are not asked; only the two Sở Tư pháp
+        self.assertEqual([vi for vi, _, _ in asked], ["Sở Tư pháp", "Sở Tư pháp"])
+        name = report["epr"]["kind:name"]
+        self.assertEqual((name["preserved"], name["checkable"], name["entities"]), (4, 5, 5))
+        self.assertEqual((report["epr"]["source:located"]["preserved"], report["epr"]["source:located"]["checkable"]),
+                         (1, 2))
+        self.assertEqual((report["primary"]["epr_name"], report["primary"]["epr_name_coverage"]), (0.8, 1.0))
+        self.assertEqual(report["primary"]["name_check"], "glossary+locate")
+        self.assertNotIn("_located", records[2]["entities"][1])  # the caller's records are not changed
+
+    def test_without_locator_names_without_translation_are_unchecked(self):
+        report = evaluate(self.records, MEMORY)
+        name = report["epr"]["kind:name"]
+        self.assertEqual((name["checkable"], name["entities"]), (3, 4))
+        self.assertEqual(report["primary"]["epr_name_coverage"], 0.75)
+        self.assertEqual(report["primary"]["name_check"], "glossary")
+
     def test_decr_flags_two_renderings_in_one_document(self):
         result = decr(self.records, MEMORY)
         self.assertEqual(result["groups_repeated"], 1)  # only Bộ Tư pháp in D/1 repeats
