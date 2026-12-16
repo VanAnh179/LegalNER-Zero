@@ -9,13 +9,16 @@ from legalner_zero.v2.bilingual_labels import (
     collapsed_offsets,
     en_content_key,
     en_generic_plural,
+    known_pairs,
     length_mismatch,
     looks_vietnamese,
     one_name_per_span,
     merge_bead,
     overlaps,
     passage_ranges,
+    relink_bead,
     round_trip,
+    summarize,
     verify_vi_for_en,
     vi_head_candidates,
 )
@@ -313,6 +316,129 @@ class LongerSpanTest(unittest.TestCase):
         finder = NerSpanFinder(lambda t: [], lambda texts: [vecs.get(t, (0.0, 1.0)) for t in texts])
         (res,) = finder.find_many([("Luật Đo đạc và bản đồ", VB, en_text)])
         self.assertEqual((res.status, res.en), ("found", "Law on Topography and Cartography"))
+
+    def _bead(self, vi_text, en_text, vi_names, en_names, links):
+        """A merged bead: entities at each occurrence of the given names, `links` as (vi index, en index, status)."""
+        def ents(text, names):
+            out, pos = [], {}
+            for name, label in names:
+                k = text.index(name, pos.get(name, 0))
+                pos[name] = k + 1
+                out.append({"start": k, "end": k + len(name), "text": name, "label": label, "source": "ner"})
+            return out
+        vi, en = ents(vi_text, vi_names), ents(en_text, en_names)
+        pairs = [{"vi": i, "en": j, "directions": [s] if s != "both" else ["en2vi", "vi2en"], "status": s}
+                 for i, j, s in links]
+        for side, key in ((vi, "vi"), (en, "en")):
+            for idx, e in enumerate(side):
+                mine = [p for p in pairs if p[key] == idx]
+                e["links"] = [p["en" if key == "vi" else "vi"] for p in mine]
+                e["status"] = mine[0]["status"] if mine else "unmatched"
+        return {"split": "train", "sample_id": "x/1", "bead": 0, "excluded": False, "vi_text": vi_text,
+                "en_text": en_text, "vi_entities": vi, "en_entities": en, "pairs": pairs}
+
+    def test_relink_pairs_repeated_names_by_position(self):
+        # Trach_nhiem_hinh_su/94#29: the second VI copy took the first EN copy, the first VI copy was left unmatched
+        rec = self._bead("Khi xem xét, Bộ Công an thấy chưa đủ điều kiện theo Luật X thì Bộ Công an thông báo.",
+                         "When reviewing, the Ministry of Public Security sees it is not eligible under Law X, "
+                         "the Ministry of Public Security shall notify.",
+                         [("Bộ Công an", CQ), ("Bộ Công an", CQ)],
+                         [("Ministry of Public Security", CQ), ("Ministry of Public Security", CQ)],
+                         [(1, 0, "both"), (1, 1, "en2vi")])
+        self.assertEqual(relink_bead(rec), 2)  # (1, 0) dropped, (0, 0) added
+        self.assertEqual(sorted((p["vi"], p["en"], p["status"]) for p in rec["pairs"]),
+                         [(0, 0, "relinked"), (1, 1, "en2vi")])
+        self.assertEqual([e["status"] for e in rec["vi_entities"]], ["relinked", "en2vi"])
+        self.assertEqual(rec["pairs"][0]["en_text"], "Ministry of Public Security")
+
+    def test_relink_leaves_an_extra_copy_unmatched(self):
+        # Quyen_dan_su/162#13: "Bộ trưởng Bộ Tư pháp" is "Minister of Justice", so VI has one copy more than EN
+        rec = self._bead("Bộ trưởng Bộ Tư pháp ban hành Thông tư của Bộ Tư pháp hướng dẫn và Thông tư của Bộ Tư pháp.",
+                         "The Minister of Justice promulgates the Circular by the Ministry of Justice guiding "
+                         "and the Circular by the Ministry of Justice.",
+                         [("Bộ Tư pháp", CQ)] * 3, [("Ministry of Justice", CQ)] * 2,
+                         [(0, 0, "both"), (0, 1, "en2vi")])
+        relink_bead(rec)
+        self.assertEqual(sorted((p["vi"], p["en"]) for p in rec["pairs"]), [(1, 0), (2, 1)])
+        self.assertEqual(rec["vi_entities"][0]["status"], "unmatched")
+
+    def test_relink_known_pair_needs_both_names_labeled(self):
+        rec = self._bead("Đề nghị Kho bạc Nhà nước hoàn trả.", "Requesting the State Treasury to refund.",
+                         [("Kho bạc Nhà nước", CQ)], [("State Treasury", CQ)], [])
+        known = known_pairs([{"vi": "Kho bạc Nhà nước", "en": "State Treasury", "label": CQ, "count": 9, "docs": 4,
+                              "status": {"both": 3, "vi2en": 6}},
+                             {"vi": "Bộ Tài chính", "en": "Ministry of Finance", "label": CQ, "count": 9, "docs": 2,
+                              "status": {"both": 9}}])
+        self.assertEqual(known, {("kho bạc nhà nước", CQ): {"state treasury"}})  # 2 docs: not enough
+        sibling = known_pairs([{"vi": "Bộ Công an", "en": "Ministry of Public Security", "label": CQ, "count": 900,
+                                "docs": 300, "status": {"both": 500}},
+                               {"vi": "Bộ Quốc phòng", "en": "Ministry of Public Security", "label": CQ, "count": 25,
+                                "docs": 12, "status": {"both": 3, "vi2en": 22}}])
+        self.assertEqual(sibling, {("bộ công an", CQ): {"ministry of public security"}})
+        self.assertEqual(relink_bead(rec, known), 1)
+        self.assertEqual(rec["pairs"][0]["status"], "known_pair")
+        lone = self._bead("Đề nghị Kho bạc Nhà nước hoàn trả.", "Requesting the Slate Treasury to refund.",
+                          [("Kho bạc Nhà nước", CQ)], [], [])
+        self.assertEqual(relink_bead(lone, known), 0)
+
+    def test_relink_drops_a_phrase_entity_left_without_link(self):
+        rec = self._bead("Bộ Tư pháp và Bộ Tư pháp.", "Ministry of Justice and the Ministry of Justice.",
+                         [("Bộ Tư pháp", CQ)] * 2, [("Ministry of Justice", CQ)] * 2, [(0, 0, "both"), (1, 0, "vi2en")])
+        rec["en_entities"][1]["source"] = "from_vi"  # only there because a direction found it
+        rec["pairs"].append({"vi": 1, "en": 1, "directions": ["vi2en"], "status": "vi2en"})
+        rec["pairs"] = [p for p in rec["pairs"] if (p["vi"], p["en"]) != (1, 0)]
+        self.assertEqual(relink_bead(rec), 0)  # already one-to-one: nothing to change
+        self.assertEqual(len(rec["en_entities"]), 2)
+
+    def test_relink_keeps_a_single_pair_whatever_the_word_order(self):
+        rec = self._bead("Theo Nghị định này của Chính phủ.", "The Government's Decree says so.",
+                         [("Chính phủ", CQ)], [("Government", CQ)], [(0, 0, "vi2en")])
+        self.assertEqual(relink_bead(rec), 0)
+        self.assertEqual(rec["pairs"][0]["status"], "vi2en")
+
+    def test_relink_projects_a_copy_the_ner_missed(self):
+        # three VI copies, EN has three too but NER labeled one; "Government Office" is another body
+        rec = self._bead("Chính phủ giao, Chính phủ quyết định và Chính phủ ban hành.",
+                         "The Government assigns, the Government decides, the Government Office and the "
+                         "Government issues.",
+                         [("Chính phủ", CQ)] * 3, [("Government", CQ)], [(0, 0, "both"), (1, 0, "vi2en"),
+                                                                        (2, 0, "vi2en")])
+        relink_bead(rec, doc_span=lambda side, a, b: (a + 100, b + 100))
+        made = [e for e in rec["en_entities"] if e.get("repeat")]
+        self.assertEqual([(e["start"], e["doc_start"]) for e in made], [(28, 128), (78, 178)])
+        self.assertEqual(sorted((p["vi"], p["en"], p["status"]) for p in rec["pairs"]),
+                         [(0, 0, "both"), (1, 1, "relinked"), (2, 2, "relinked")])
+
+    def test_relink_ignores_the_first_occurrence_both_link(self):
+        # Thu_tuc_to_tung/15#84: "Văn phòng Bộ NN&MT" is "The Ministry Office"; the first EN copy is the second VI one
+        rec = self._bead("Văn phòng Bộ Nông nghiệp và Môi trường đăng danh sách thuộc Bộ Nông nghiệp và Môi trường "
+                         "trên Cổng của Bộ Nông nghiệp và Môi trường; cấp thẻ cho cá nhân thuộc Bộ Nông nghiệp và Môi trường.",
+                         "The Ministry Office publishes the list under the Ministry of Agriculture and Environment on "
+                         "the Ministry's portal; issues cards to individuals under the Ministry of Agriculture and "
+                         "Environment.",
+                         [("Bộ Nông nghiệp và Môi trường", CQ)] * 4, [("Ministry of Agriculture and Environment", CQ)] * 2,
+                         [(0, 0, "both"), (0, 1, "en2vi")])
+        relink_bead(rec)
+        self.assertEqual([(p["vi"], p["en"]) for p in rec["pairs"]], [(1, 0), (3, 1)])
+
+    def test_relink_leaves_out_the_copy_inside_a_title(self):
+        # Bat_dong_san/6#290: "Thủ tướng Chính phủ" is "Prime Minister"; the other "Chính phủ" is the Government
+        rec = self._bead("Theo quyết định của Thủ tướng Chính phủ; theo quy định của Chính phủ, Thủ tướng.",
+                         "According to the Prime Minister's decisions; according to regulations of the Government.",
+                         [("Chính phủ", CQ)] * 2, [("Government", CQ)], [(0, 0, "vi2en"), (1, 0, "vi2en")])
+        relink_bead(rec)
+        self.assertEqual([(p["vi"], p["en"]) for p in rec["pairs"]], [(1, 0)])
+
+    def test_summarize_counts_pairs_and_entities(self):
+        rec = self._bead("Bộ Công an và Bộ Công an.", "Ministry of Public Security and Ministry of Public Security.",
+                         [("Bộ Công an", CQ)] * 2, [("Ministry of Public Security", CQ)] * 2,
+                         [(0, 0, "both"), (0, 1, "en2vi")])
+        relink_bead(rec)
+        unique, status, entities = summarize([rec])
+        self.assertEqual(unique[0]["count"], 2)
+        self.assertEqual(unique[0]["status"], {"both": 1, "relinked": 1})
+        self.assertEqual(status[("train", CQ, "relinked")], 1)
+        self.assertEqual(entities[("train", "vi", CQ, "ner", "relinked")], 1)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ None of this reads silver. The labels are machine-made: a reviewed sample says h
 
 from __future__ import annotations
 
+from collections import Counter
 import re
 from typing import Callable, Sequence
 
@@ -27,6 +28,7 @@ from legalner_zero.v2.en_span_finder import (
     _VI_LETTERS_RE,
     _vi_head,
     prefer_longer,
+    clean_en_span,
     snap_to_ner,
     verify_pair,
 )
@@ -77,11 +79,11 @@ _VI_STOP = {"có", "được", "là", "theo", "tại", "để", "phải", "sẽ"
             "với", "do", "bị", "này", "đó", "như", "mà", "các", "những", "từ", "đến", "trên", "dưới", "gửi", "báo",
             "chịu", "thực", "hướng", "quy", "ban", "ký"}
 # A VI phrase that opens with a person's title names a person, not the body ("Bộ trưởng Bộ Tư pháp").
-_VI_TITLE_START_RE = re.compile(
-    r"^(?:bộ trưởng|thứ trưởng|thủ tướng|phó|chủ tịch|giám đốc|tổng giám đốc|cục trưởng|tổng cục trưởng|"
-    r"chi cục trưởng|vụ trưởng|chánh án|viện trưởng|chánh thanh tra|trưởng|thủ trưởng|người đứng đầu|"
-    r"chủ nhiệm|tư lệnh|chỉ huy trưởng|đồn trưởng|đội trưởng|thẩm phán|kiểm sát viên|công chứng viên)\b"
-)
+_VI_TITLES = (r"bộ trưởng|thứ trưởng|thủ tướng|phó|chủ tịch|giám đốc|tổng giám đốc|cục trưởng|tổng cục trưởng|"
+              r"chi cục trưởng|vụ trưởng|chánh án|viện trưởng|chánh thanh tra|trưởng|thủ trưởng|người đứng đầu|"
+              r"chủ nhiệm|tư lệnh|chỉ huy trưởng|đồn trưởng|đội trưởng|thẩm phán|kiểm sát viên|công chứng viên")
+_VI_TITLE_START_RE = re.compile(rf"^(?:{_VI_TITLES})\b")
+_VI_TITLE_BEFORE_RE = re.compile(rf"(?:^|\W)(?:{_VI_TITLES})\s*$")  # "Thủ tướng| Chính phủ": the body named by a title
 _EN_GENERIC = {"the", "of", "and", "for", "on", "in", "a", "an", "s", "people", "provincial", "province", "provinces",
                "district", "districts", "commune", "communes", "communal", "level", "city", "cities", "municipal",
                "state", "national", "vietnam", "vietnamese", "viet", "nam", "socialist", "republic", "central",
@@ -386,6 +388,221 @@ def merge_bead(vi_ents: Sequence[dict], en_ents: Sequence[dict], vi2en: Sequence
             ent["status"] = min((p["status"] for p in mine), key=lambda s: rank[s]) if mine else "unmatched"
             ent["links"] = [p["en" if key == "vi" else "vi"] for p in mine]
     return {"vi": vi, "en": en, "pairs": pairs}
+
+
+# ---------------------------------------------------------------- repeated names and known pairs (after merge_bead)
+
+_PAIR_RANK = {"both": 0, "vi2en": 1, "en2vi": 1, "relinked": 2, "known_pair": 3}
+
+
+def vi_key(text: str) -> str:
+    return _normalize_text(text)
+
+
+def en_key(text: str) -> str:
+    return clean_en_span(text).casefold()
+
+
+def known_pairs(pairs_unique: Sequence[dict], min_count: int = 5, min_docs: int = 3, min_both: int = 1,
+                owner_ratio: float = 5.0) -> dict[tuple[str, str], set[str]]:
+    """(VI key, label) -> EN keys, from train pairs accepted often enough: at least `min_count` mentions in at least
+    `min_docs` documents, and found from both sides at least `min_both` times. A pair whose EN name belongs to another
+    VI name (`owner_ratio` times as many mentions) is left out: "Bộ Quốc phòng ↔ Ministry of Public Security" comes
+    from lists ("Bộ Quốc phòng, Bộ Công an") and must not spread."""
+    owners: dict[tuple[str, str], Counter] = {}
+    for p in pairs_unique:
+        owners.setdefault((en_key(p["en"]), p["label"]), Counter())[vi_key(p["vi"])] += p["count"]
+    known: dict[tuple[str, str], set[str]] = {}
+    for p in pairs_unique:
+        if p["count"] < min_count or p["docs"] < min_docs or p.get("status", {}).get("both", 0) < min_both:
+            continue
+        vk, ek = vi_key(p["vi"]), en_key(p["en"])
+        mine = owners[(ek, p["label"])]
+        if any(c >= owner_ratio * mine[vk] for v, c in mine.items() if v != vk):
+            continue
+        known.setdefault((vk, p["label"]), set()).add(ek)
+    return known
+
+
+def _monotone_match(pv: Sequence[float], pe: Sequence[float], skip: float = 0.5, max_gap: float = 1.0,
+                    vi_skip: Sequence[float] | None = None) -> list[tuple[int, int]]:
+    """Order-keeping matching of two position lists (relative positions in the bead, 0..1). With the defaults it pairs
+    as many as it can (a pair never costs more than leaving both unpaired) and positions only decide which copy is the
+    extra one: the k-th "Bộ Tư pháp" goes with the k-th "Ministry of Justice" unless one side has one copy more.
+    `vi_skip` sets the cost of leaving each VI copy out."""
+    n, m = len(pv), len(pe)
+    vi_skip = vi_skip or [skip] * n
+    inf = float("inf")
+    cost = [[inf] * (m + 1) for _ in range(n + 1)]
+    back: list[list[str]] = [[""] * (m + 1) for _ in range(n + 1)]
+    cost[0][0] = 0.0
+    for a in range(n + 1):
+        for b in range(m + 1):
+            c = cost[a][b]
+            if c == inf:
+                continue
+            if a < n and c + vi_skip[a] < cost[a + 1][b]:
+                cost[a + 1][b], back[a + 1][b] = c + vi_skip[a], "v"
+            if b < m and c + skip < cost[a][b + 1]:
+                cost[a][b + 1], back[a][b + 1] = c + skip, "e"
+            gap = abs(pv[a] - pe[b]) if a < n and b < m else inf
+            if gap <= max_gap and c + gap < cost[a + 1][b + 1]:
+                cost[a + 1][b + 1], back[a + 1][b + 1] = c + gap, "m"
+    out, a, b = [], n, m
+    while a or b:
+        step = back[a][b]
+        if step == "m":
+            out.append((a - 1, b - 1))
+            a, b = a - 1, b - 1
+        elif step == "v":
+            a -= 1
+        else:
+            b -= 1
+    return out[::-1]
+
+
+def _name_occurrences(text: str, name: str, taken: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Whole-word occurrences of `name` (case as given) that overlap no labeled span and are not part of a longer
+    capitalized name ("Government" in "Government Office", "Bộ Tư pháp" in "Bộ Tư pháp Hoa Kỳ")."""
+    out, k = [], text.find(name) if name else -1
+    while k != -1:
+        end = k + len(name)
+        whole = (k == 0 or not text[k - 1].isalnum()) and (end == len(text) or not text[end].isalnum())
+        free = not any(min(end, te) - max(k, ts) > 0 for ts, te in taken)
+        after = re.match(r"\s+(\w)", text[end:])
+        before = re.search(r"(\w+)\s+$", text[:k])
+        longer = bool(after and after.group(1).isupper()) or bool(
+            before and before.group(1)[0].isupper() and before.group(1).casefold() not in ("the", "of", "by", "to"))
+        if whole and free and not longer:
+            out.append((k, end))
+        k = text.find(name, k + 1)
+    return out
+
+
+def relink_bead(rec: dict, known: dict[tuple[str, str], set[str]] | None = None,
+                doc_span: Callable[[str, int, int], tuple[int | None, int | None]] | None = None) -> int:
+    """Re-pair the mentions of each name inside one merged bead (a record with vi_entities, en_entities, pairs).
+
+    The finders return the first occurrence of a phrase, so a name said three times on both sides ends with every EN
+    copy linked to the first VI copy and the other VI copies unmatched. Here every name pair of the bead (from the
+    bead's own pairs, plus `known` train pairs whose VI name is in the bead) pairs its copies by relative position,
+    keeping their order. When one side has more copies than the other labeled, the other side's text is searched for
+    the same name string (_name_occurrences) and a found copy becomes an entity (source from_vi / from_en, `repeat`).
+    A link the directions had found keeps its status; a new one is `relinked` (the bead itself pairs these two names
+    elsewhere) or `known_pair` (only the train-wide table does). `doc_span(side, start, end)` gives document offsets
+    for a new entity. Returns how many links changed.
+    """
+    if rec.get("excluded") or rec.get("en_untranslated"):
+        return 0
+    vi, en, pairs = rec["vi_entities"], rec["en_entities"], rec["pairs"]
+    vlen, elen = max(len(rec["vi_text"]), 1), max(len(rec["en_text"]), 1)
+    groups: dict[tuple[str, str], dict[str, str]] = {}  # (VI key, label) -> EN key -> "relinked" | "known_pair"
+    for p in pairs:
+        groups.setdefault((vi_key(vi[p["vi"]]["text"]), vi[p["vi"]]["label"]), {})[en_key(en[p["en"]]["text"])] = \
+            "relinked"
+    for e in vi:
+        key = (vi_key(e["text"]), e["label"])
+        for ek in (known or {}).get(key, ()):
+            groups.setdefault(key, {}).setdefault(ek, "known_pair")
+    old = {(p["vi"], p["en"]): p for p in pairs}
+    new_links: dict[tuple[int, int], dict] = {}
+    drop: set[tuple[int, int]] = set()
+    used_vi: set[int] = set()
+    used_en: set[int] = set()
+    for (vk, label), ens in groups.items():
+        vm = [i for i, e in enumerate(vi) if i not in used_vi and e["label"] == label and vi_key(e["text"]) == vk
+              and e.get("status") not in ("excluded", "fused_title")]
+        em = [j for j, e in enumerate(en) if j not in used_en and e["label"] == label and en_key(e["text"]) in ens
+              and e.get("status") not in ("excluded", "fused_title")]
+        if not vm or not em:
+            continue
+        if len(vm) != len(em):  # a copy the NER of one side did not label
+            side = "en" if len(vm) > len(em) else "vi"
+            ents, txt, src = (en, rec["en_text"], "from_vi") if side == "en" else (vi, rec["vi_text"], "from_en")
+            surfaces = {clean_en_span(ents[j]["text"]) if side == "en" else ents[j]["text"]
+                        for j in (em if side == "en" else vm)}
+            for name in sorted(surfaces, key=len, reverse=True):
+                for ks, ke in _name_occurrences(txt, name, [(e["start"], e["end"]) for e in ents]):
+                    new = {"start": ks, "end": ke, "text": name, "label": label, "score": 0.0, "source": src,
+                           "reasons": [], "status": "unmatched", "links": [], "repeat": True}
+                    if doc_span:
+                        new["doc_start"], new["doc_end"] = doc_span(side, ks, ke)
+                    ents.append(new)
+                    (em if side == "en" else vm).append(len(ents) - 1)
+            vm.sort(key=lambda i: vi[i]["start"])
+            em.sort(key=lambda j: en[j]["start"])
+        # when the counts differ, a VI copy that is part of a title ("Thủ tướng Chính phủ" = "Prime Minister") is the
+        # likelier extra one. The old links say nothing here: both finders return the first occurrence, so the first
+        # copies are "both" whichever they are. Where the EN covers only part of the bead, position can pick wrongly.
+        vi_skip = [0.2 if _VI_TITLE_BEFORE_RE.search(_normalize_text(rec["vi_text"][:vi[i]["start"]])) else 0.5
+                   for i in vm]
+        matched = _monotone_match([vi[i]["start"] / vlen for i in vm], [en[j]["start"] / elen for j in em],
+                                  vi_skip=vi_skip)
+        group_links = {(vm[a], em[b]) for a, b in matched}
+        vm_set, em_set = set(vm), set(em)
+        matched_vi, matched_en = {i for i, _ in group_links}, {j for _, j in group_links}
+        for (i, j) in old:  # within the group every old link is replaced; a matched copy also loses outside links
+            if (i in vm_set and j in em_set) or i in matched_vi or j in matched_en:
+                drop.add((i, j))
+        for i, j in group_links:
+            new_links[(i, j)] = old.get((i, j)) or {"vi": i, "en": j, "directions": [],
+                                                    "status": ens[en_key(en[j]["text"])]}
+        used_vi |= matched_vi
+        used_en |= matched_en
+    kept = {k: p for k, p in old.items() if k not in drop}
+    kept.update(new_links)
+    changed = len(set(kept) ^ set(old))
+    if not changed:
+        return 0
+    # entities that existed only as the other side of a dropped link go away
+    linked_vi, linked_en = {i for i, _ in kept}, {j for _, j in kept}
+    keep_vi = [i for i, e in enumerate(vi) if e["source"] == "ner" or i in linked_vi]
+    keep_en = [j for j, e in enumerate(en) if e["source"] == "ner" or j in linked_en]
+    vmap, emap = {o: n for n, o in enumerate(keep_vi)}, {o: n for n, o in enumerate(keep_en)}
+    vi[:] = [vi[i] for i in keep_vi]
+    en[:] = [en[j] for j in keep_en]
+    new_pairs = []
+    for (i, j), p in sorted(kept.items()):
+        q = {**p, "vi": vmap[i], "en": emap[j]}
+        q["vi_text"], q["en_text"], q["label"] = vi[q["vi"]]["text"], clean_en_span(en[q["en"]]["text"]), vi[q["vi"]]["label"]
+        new_pairs.append(q)
+    pairs[:] = new_pairs
+    for side, key in ((vi, "vi"), (en, "en")):
+        for idx, ent in enumerate(side):
+            mine = [p for p in pairs if p[key] == idx]
+            ent["links"] = [p["en" if key == "vi" else "vi"] for p in mine]
+            if mine:
+                ent["status"] = min((p["status"] for p in mine), key=lambda s: _PAIR_RANK[s])
+            elif ent.get("status") != "fused_title":
+                ent["status"] = "unmatched"
+    return changed
+
+
+def summarize(records: Sequence[dict]) -> tuple[list[dict], Counter, Counter]:
+    """Unique train pairs (by VI key, EN text, label) with counts, pair counts by status, entity counts."""
+    pairs_agg: dict[tuple[str, str, str], dict] = {}
+    status_counts: Counter = Counter()
+    entity_counts: Counter = Counter()
+    for r in records:
+        for p in r["pairs"]:
+            vi_e = r["vi_entities"][p["vi"]]
+            if p.get("round_trip"):
+                status_counts[(r["split"], p["label"], "round_trip:" + "+".join(p["round_trip"]))] += 1
+            status_counts[(r["split"], p["label"], p["status"])] += 1
+            if r["split"] == "train":
+                key = (vi_key(vi_e["text"]), p["en_text"], p["label"])
+                agg = pairs_agg.setdefault(key, {"vi": vi_e["text"], "en": p["en_text"], "label": p["label"],
+                                                 "count": 0, "docs": set(), "status": Counter(),
+                                                 "example": {"sample_id": r["sample_id"], "bead": r["bead"]}})
+                agg["count"] += 1
+                agg["docs"].add(r["sample_id"])
+                agg["status"][p["status"]] += 1
+        for side in ("vi", "en"):
+            for e in r[f"{side}_entities"]:
+                entity_counts[(r["split"], side, e["label"], e["source"], e["status"])] += 1
+    unique = [{**a, "docs": len(a["docs"]), "status": dict(a["status"])}
+              for a in sorted(pairs_agg.values(), key=lambda a: (a["label"], -a["count"], a["vi"]))]
+    return unique, status_counts, entity_counts
 
 
 # ---------------------------------------------------------------- excluded passages (alignment_review.jsonl)

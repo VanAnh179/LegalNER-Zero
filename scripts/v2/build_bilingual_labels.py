@@ -8,7 +8,8 @@ Splits:
 
 Steps: sentence units -> LaBSE sentence alignment -> M1 NER on every VI and EN unit (all spans >= --cand-threshold kept
 as candidates; spans >= tau are entities) -> VI->EN (NerSpanFinder) and EN->VI (ViSpanFinder) per bead, with the
-checks and the contrast check -> merge both directions.
+checks and the contrast check -> merge both directions -> relink_bead: copies of a repeated name paired by position,
+and train pairs accepted often enough (--known-min-*) joining a bead's unmatched names.
 
 Outputs in --out-dir:
   beads.jsonl               one line per bead holding an entity (train and public_test), offsets relative to the bead
@@ -36,10 +37,13 @@ from legalner_zero.v2.bilingual_labels import (
     length_mismatch,
     looks_vietnamese,
     one_name_per_span,
+    known_pairs,
     merge_bead,
     overlaps,
     passage_ranges,
+    relink_bead,
     round_trip,
+    summarize,
 )
 from legalner_zero.v2.bitext_align import align, alignment_stats, split_units
 from legalner_zero.v2.bilingual_labels import en_content_key
@@ -193,6 +197,10 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--ner-batch", type=int, default=16)
     parser.add_argument("--mutual-min-bead", type=float, default=0.7,
                         help="bead score from which two contrast-only rejections that pick each other count as a pair")
+    parser.add_argument("--known-min-count", type=int, default=5,
+                        help="relink: train pairs seen this often join a bead's unmatched names (0: off)")
+    parser.add_argument("--known-min-docs", type=int, default=3)
+    parser.add_argument("--known-min-both", type=int, default=1)
     parser.add_argument("--limit-docs", type=int, default=0, help="first N documents of each split (trial runs)")
     parser.add_argument("--ids", nargs="*", default=[], help="also keep these sample_ids (trial runs)")
     parser.add_argument("--out-dir", type=Path, required=True)
@@ -333,57 +341,61 @@ def main(argv: list[str] | None = None) -> dict:
     stats["seconds"]["match"] = round(time.time() - t0)
 
     # 4. merge and write
-    pairs_agg: dict[tuple[str, str, str], dict] = {}
-    status_counts: Counter = Counter()
-    entity_counts: Counter = Counter()
+    records = []
+    for r_idx, r in enumerate(beads):
+        vi_ents, en_ents = r.pop("_vi_ents"), r.pop("_en_ents")
+        vi2en_map, en2vi_map = r.pop("_vi2en", {}), r.pop("_en2vi", {})
+        if r["excluded"]:
+            merged = {"vi": [{**e, "source": "ner", "status": "excluded", "links": []} for e in vi_ents],
+                      "en": [{**e, "source": "ner", "status": "excluded", "links": []} for e in en_ents],
+                      "pairs": []}
+        else:
+            vi2en = [vi2en_map.get(i, SpanResult("no_en_text")) for i in range(len(vi_ents))]
+            en2vi = [en2vi_map.get(j, SpanResult("no_en_text")) for j in range(len(en_ents))]
+            merged = merge_bead(vi_ents, en_ents, vi2en, en2vi)
+        for e in merged["vi"]:  # "Bộ trưởng Bộ Tư pháp" -> "Minister of Justice": the body is named by a title
+            m = e.get("match") or {}
+            if e["status"] == "unmatched" and m.get("en") and fused_title_body(e["text"], m["en"]):
+                e["status"], e["fused_title_en"] = "fused_title", m["en"]
+        for e in merged["en"]:
+            m = e.get("match") or {}
+            if e["status"] == "unmatched" and m.get("en") and fused_title_body(m["en"], e["text"]):
+                e["status"], e["fused_title_vi"] = "fused_title", m["en"]
+        for p in merged["pairs"]:
+            vi_e, en_e = merged["vi"][p["vi"]], merged["en"][p["en"]]
+            kinds = sorted({k for k in (vi_e.get("round_trip"), en_e.get("round_trip")) if k})
+            if kinds:
+                p["round_trip"] = kinds
+            p["vi_text"], p["en_text"], p["label"] = vi_e["text"], clean_en_span(en_e["text"]), vi_e["label"]
+        for side, lay in zip(("vi", "en"), layouts[r_idx]):
+            for e in merged[side]:
+                e["doc_start"], e["doc_end"] = lay.doc_span(e["start"], e["end"]) if lay else (None, None)
+        r.update(vi_entities=merged["vi"], en_entities=merged["en"], pairs=merged["pairs"])
+        records.append(r)
+
+    # 4b. repeated names paired by position, plus train pairs accepted often enough (relink_bead)
+    first_pairs, first_status, _ = summarize(records)
+    known = (known_pairs(first_pairs, args.known_min_count, args.known_min_docs, args.known_min_both)
+             if args.known_min_count > 0 else {})
+    changed = changed_beads = 0
+    for r_idx, r in enumerate(records):
+        lays = dict(zip(("vi", "en"), layouts[r_idx]))
+        n = relink_bead(r, known, lambda side, a, b, lays=lays: lays[side].doc_span(a, b) if lays[side] else (None, None))
+        changed += n
+        changed_beads += bool(n)
+    stats["relink"] = {"known_vi_names": len(known), "known_pairs": sum(map(len, known.values())),
+                       "min_count": args.known_min_count, "min_docs": args.known_min_docs,
+                       "min_both": args.known_min_both, "links_changed": changed, "beads_changed": changed_beads}
+    stats["first_pass"] = {"pairs_by_status": {" | ".join(k): v for k, v in sorted(first_status.items())},
+                           "unique_train_pairs": len(first_pairs)}
+    log(f"relink: {stats['relink']}")
+    unique, status_counts, entity_counts = summarize(records)
     with (args.out_dir / "beads.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
-        for r_idx, r in enumerate(beads):
-            vi_ents, en_ents = r.pop("_vi_ents"), r.pop("_en_ents")
-            vi2en_map, en2vi_map = r.pop("_vi2en", {}), r.pop("_en2vi", {})
-            if r["excluded"]:
-                merged = {"vi": [{**e, "source": "ner", "status": "excluded", "links": []} for e in vi_ents],
-                          "en": [{**e, "source": "ner", "status": "excluded", "links": []} for e in en_ents],
-                          "pairs": []}
-            else:
-                vi2en = [vi2en_map.get(i, SpanResult("no_en_text")) for i in range(len(vi_ents))]
-                en2vi = [en2vi_map.get(j, SpanResult("no_en_text")) for j in range(len(en_ents))]
-                merged = merge_bead(vi_ents, en_ents, vi2en, en2vi)
-            for e in merged["vi"]:  # "Bộ trưởng Bộ Tư pháp" -> "Minister of Justice": the body is named by a title
-                m = e.get("match") or {}
-                if e["status"] == "unmatched" and m.get("en") and fused_title_body(e["text"], m["en"]):
-                    e["status"], e["fused_title_en"] = "fused_title", m["en"]
-            for e in merged["en"]:
-                m = e.get("match") or {}
-                if e["status"] == "unmatched" and m.get("en") and fused_title_body(m["en"], e["text"]):
-                    e["status"], e["fused_title_vi"] = "fused_title", m["en"]
-            for p in merged["pairs"]:
-                vi_e, en_e = merged["vi"][p["vi"]], merged["en"][p["en"]]
-                kinds = sorted({k for k in (vi_e.get("round_trip"), en_e.get("round_trip")) if k})
-                if kinds:
-                    p["round_trip"] = kinds
-                    status_counts[(r["split"], vi_e["label"], "round_trip:" + "+".join(kinds))] += 1
-                p["vi_text"], p["en_text"], p["label"] = vi_e["text"], clean_en_span(en_e["text"]), vi_e["label"]
-                status_counts[(r["split"], p["label"], p["status"])] += 1
-                if r["split"] == "train":
-                    key = (_normalize_text(vi_e["text"]), p["en_text"], p["label"])
-                    agg = pairs_agg.setdefault(key, {"vi": vi_e["text"], "en": p["en_text"], "label": p["label"],
-                                                     "count": 0, "docs": set(), "status": Counter(),
-                                                     "example": {"sample_id": r["sample_id"], "bead": r["bead"]}})
-                    agg["count"] += 1
-                    agg["docs"].add(r["sample_id"])
-                    agg["status"][p["status"]] += 1
-            for side in ("vi", "en"):
-                for e in merged[side]:
-                    entity_counts[(r["split"], side, e["label"], e["source"], e["status"])] += 1
-            for side, lay in zip(("vi", "en"), layouts[r_idx]):
-                for e in merged[side]:
-                    e["doc_start"], e["doc_end"] = lay.doc_span(e["start"], e["end"]) if lay else (None, None)
-            r.update(vi_entities=merged["vi"], en_entities=merged["en"], pairs=merged["pairs"])
+        for r in records:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     with (args.out_dir / "pairs_unique.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
-        for agg in sorted(pairs_agg.values(), key=lambda a: (a["label"], -a["count"], a["vi"])):
-            fh.write(json.dumps({**agg, "docs": len(agg["docs"]), "status": dict(agg["status"])},
-                                ensure_ascii=False) + "\n")
+        for agg in unique:
+            fh.write(json.dumps(agg, ensure_ascii=False) + "\n")
 
     # 5. private test: one side only
     with (args.out_dir / "private_test_entities.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
@@ -402,7 +414,7 @@ def main(argv: list[str] | None = None) -> dict:
 
     stats["pairs_by_status"] = {" | ".join(k): v for k, v in sorted(status_counts.items())}
     stats["entities"] = {" | ".join(k): v for k, v in sorted(entity_counts.items())}
-    stats["unique_train_pairs"] = len(pairs_agg)
+    stats["unique_train_pairs"] = len(unique)
     stats["seconds"]["total"] = round(time.time() - START)
     (args.out_dir / "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
     log("done")
