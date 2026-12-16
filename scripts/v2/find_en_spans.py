@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import time
 
+from legalner_zero.v2.bilingual_labels import length_mismatch
 from legalner_zero.v2.en_span_finder import NerSpanFinder
 from legalner_zero.v2.gliner_training import LABEL_STYLES
 
@@ -63,6 +64,8 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--contrast-glossary", nargs="*", type=Path, default=[],
                         help="glossaries whose VI names join the input entities as rivals (contrast check)")
     parser.add_argument("--no-contrast", action="store_true", help="rules only (the T50 v1 behaviour)")
+    parser.add_argument("--length-check", action="store_true",
+                        help="also reject phrases saying much more or less than the VI name (bilingual_labels)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -76,7 +79,7 @@ def main(argv: list[str] | None = None) -> dict:
         rows = [r for r in rows if (r["segment_id"], r["entity_index"]) in keep]
     finder = NerSpanFinder(load_ner(args.ner_model, args.device, args.ner_threshold),
                            load_embed(args.labse, args.device), min_similarity=args.min_similarity,
-                           contrast=contrast)
+                           contrast=contrast, extra_checks=[length_mismatch] if args.length_check else [])
     started = time.time()
     results = []
     batch = 64

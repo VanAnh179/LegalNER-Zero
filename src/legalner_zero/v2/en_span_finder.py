@@ -152,6 +152,29 @@ def fused_title_body(vi: str, en: str) -> bool:
     return bool(vi_content) and bool(re.search(r"[^\W\d_]{3,}", rest))
 
 
+# Body words that tell which body a name is about wherever they stand in it ("cơ quan Công an cấp tỉnh" is police,
+# not "provincial tax office"; "Văn phòng Chính phủ" is the Government's office).
+_INNER_BODY_WORDS = (
+    ("công an", r"police|public security|security"),
+    ("cảnh sát", r"police|guard"),
+    ("hải quan", r"customs"),
+    ("thuế", r"tax\w*"),
+    ("kho bạc", r"treasur\w*"),
+    ("tòa án", r"court|tribunal"),
+    ("viện kiểm sát", r"procura\w*"),
+    ("quốc hội", r"national assembly|parliament"),
+    ("chính phủ", r"government|cabinet|prime minister"),
+    ("ngân hàng", r"bank"),
+)
+
+
+def inner_body_mismatch(vi: str, en: str) -> bool:
+    norm = _normalize_text(vi).replace("toà", "tòa")
+    en_norm = en.casefold().replace("’", "'")
+    return any(re.search(rf"(?<![^\W\d_]){word}(?![^\W\d_])", norm) and not re.search(rf"\b(?:{en_re})", en_norm)
+               for word, en_re in _INNER_BODY_WORDS)
+
+
 def body_type_mismatch(vi: str, en: str) -> bool:
     en_re = body_head_en(vi)
     return en_re is not None and not re.search(rf"\b(?:{en_re})", en.casefold().replace("’", "'"))
@@ -160,7 +183,8 @@ def body_type_mismatch(vi: str, en: str) -> bool:
 _WORD_RE = re.compile(r"[^\W_][\w'’./-]*")
 _RIGHT_LINKS = {"of", "for", "on"}
 _RIGHT_STOP = {"shall", "must", "may", "is", "are", "was", "has", "have", "will", "which", "who", "that", "to", "with",
-               "within", "under", "by", "at", "from", "where", "when", "as", "or", "and", "dated", "no", "no."}
+               "within", "under", "by", "at", "from", "where", "when", "as", "or", "and", "dated", "no", "no.",
+               "socialist"}
 
 
 _LEFT_STOP = _RIGHT_STOP | {"the", "a", "an", "of", "for", "on", "in", "its", "their", "his", "her", "this", "these",
@@ -188,7 +212,7 @@ def _head_candidates(vi: str, en_text: str, label: str = "CO_QUAN") -> list[dict
     en_re = expected_en_doc_type(vi) if doc else body_head_en(vi)
     if en_re is None:
         return []
-    right_stop = (_RIGHT_STOP - {"no", "no.", "dated"}) | _DOC_CLAUSE_WORDS if doc else _RIGHT_STOP
+    right_stop = (_RIGHT_STOP - {"no", "no.", "dated", "and", "socialist"}) | _DOC_CLAUSE_WORDS if doc else _RIGHT_STOP
     lowered = en_text.lower().replace("’", "'")
     words = [(m.start(), m.end(), m.group(0)) for m in _WORD_RE.finditer(en_text)]
     out: list[dict] = []
@@ -207,7 +231,7 @@ def _head_candidates(vi: str, en_text: str, label: str = "CO_QUAN") -> list[dict
                 if re.search(r"[,;:()]", en_text[words[j - 1][1] : words[j][0]]) or w in right_stop:
                     break
                 if doc:
-                    if w not in _RIGHT_LINKS and w != "the":
+                    if w not in _RIGHT_LINKS and w not in {"the", "and"}:
                         ends.append(j)
                     j += 1
                     continue
@@ -272,6 +296,8 @@ def verify_pair(vi: str, label: str, en: str) -> list[str]:
             reasons.append("level_mismatch")
         if body_type_mismatch(vi, en):
             reasons.append("body_type_mismatch")
+        elif inner_body_mismatch(vi, en):
+            reasons.append("inner_body_mismatch")
         en_plain = _strip_accents(en).casefold()
         if any(name not in en_plain for name in place_names(vi)):
             reasons.append("place_missing")
@@ -315,12 +341,74 @@ def _code_candidates(vi: str, en_text: str) -> list[dict]:
         idx = norm.find(target)
         if idx >= 0:
             out.append({"start": idx, "end": idx + len(target), "text": en_text[idx : idx + len(target)],
-                        "label": "VAN_BAN", "score": 1.0})
+                        "label": "VAN_BAN", "score": 1.0, "kind": "code"})
     return out
 
 
 def _dot(u, v) -> float:
+    if hasattr(u, "shape") and hasattr(v, "shape"):
+        return float(u @ v)
     return float(sum(float(x) * float(y) for x, y in zip(u, v)))
+
+
+_CONJUNCT_RE = re.compile(r"^\s*(?:and|&|và)\s+[^\W\d_][\w'’-]*(?:\s+[^\W\d_][\w'’-]*){0,3}$", re.IGNORECASE)
+
+
+def prefer_longer(chosen: tuple, scored: Sequence[tuple], passes: Callable[[float, dict, object], list[str]],
+                  margin: float = 0.02) -> tuple:
+    """LaBSE often scores a name cut at its conjunction a little higher than the whole one ("Law on topography" over
+    "Law on topography and cartography", "Luật Đo đạc" over "Luật Đo đạc và bản đồ"). Take the longest candidate that
+    starts where the chosen one starts, adds only "and/&/và" plus at most four words, scores within `margin` and
+    passes the checks. Any other extension (a verb, a clause) is left to LaBSE."""
+    sim, cand, _ = chosen
+    best = chosen
+    for sim2, cand2, vec2 in scored:
+        if sim2 < sim - margin:
+            break
+        if (cand2["start"] == cand["start"] and cand2["end"] > best[1]["end"]
+                and _CONJUNCT_RE.match(cand2["text"][cand["end"] - cand["start"]:])
+                and not passes(sim2, cand2, vec2)):
+            best = (sim2, cand2, vec2)
+    return best
+
+
+def snap_to_ner(chosen: tuple, scored: Sequence[tuple], passes: Callable[[float, dict, object], list[str]],
+                min_similarity: float) -> tuple:
+    """A phrase built by the rules (score 0: head or code candidate) can stop mid-name ("Bộ Nông nghiệp và Môi",
+    "Office of Industrial Property"). When NER proposed a span over it (overlap at least half the longer) that is
+    similar enough and passes the checks, take NER's boundaries (the highest-scoring such span)."""
+    sim, cand, _ = chosen
+    if cand.get("score") and cand.get("kind") != "code":
+        return chosen
+    best = None
+    for sim2, cand2, vec2 in scored:
+        if not cand2.get("score") or cand2.get("kind") == "code" or sim2 < min_similarity:
+            continue
+        overlap = min(cand["end"], cand2["end"]) - max(cand["start"], cand2["start"])
+        if overlap >= 0.5 * max(cand["end"] - cand["start"], cand2["end"] - cand2["start"]) \
+                and (best is None or cand2["score"] > best[1]["score"]) and not passes(sim2, cand2, vec2):
+            best = (sim2, cand2, vec2)
+    return best or chosen
+
+
+_POSSESSIVE_END_RE = re.compile(r"['’][sS]?$")
+
+
+_LEADING_TRIM_RE = re.compile(
+    r"^(?:[\s,;.:\"'“”‘’()]+|(?:the|a|an|each|every|all|such|any|these|those|its|their|relevant)\s+)+", re.IGNORECASE)
+_TRAILING_TRIM_RE = re.compile(r"(?:['’][sS]?)?[\s,;.:\"'“”‘’()]*$")
+
+
+def trim_possessive(cand: dict) -> dict:
+    """Shrink the span itself, not only its cleaned text: edge punctuation, a leading article or determiner ("The
+    private notary office", "Each provincial People's Committee") and a possessive ("Government’s") go."""
+    text = cand["text"]
+    lead = _LEADING_TRIM_RE.match(text)
+    begin = lead.end() if lead else 0
+    end = _TRAILING_TRIM_RE.search(text, begin).start()
+    if end <= begin or (begin, end) == (0, len(text)):
+        return cand
+    return {**cand, "start": cand["start"] + begin, "end": cand["start"] + end, "text": text[begin:end]}
 
 
 def content_key(vi: str) -> frozenset[str]:
@@ -335,6 +423,72 @@ def _same_or_nested(a: frozenset, b: frozenset) -> bool:
     return a <= b or b <= a
 
 
+class ContrastIndex:
+    """Rival names of the same label, to ask "is this phrase closer to my name than to any other name?".
+
+    `key_fn` maps a name to its content words; rivals whose key holds, or is held by, the query's key are the same
+    entity said with more or less words and are skipped. With numpy embeddings the search is one matrix product per
+    query, then the top rivals are checked for nesting (fast with tens of thousands of rivals).
+    """
+
+    def __init__(self, names: Sequence[tuple[str, str]], embed: EmbedFn, key_fn: Callable[[str], frozenset],
+                 keep: Callable[[str], bool] = lambda name: True, top_k: int = 50):
+        self.embed, self.key_fn, self.top_k = embed, key_fn, top_k
+        seen: set[tuple[frozenset, str]] = set()
+        self.items: list[tuple[str, frozenset, str]] = []
+        for name, label in names:
+            key = (key_fn(name), label)
+            if key[0] and key not in seen and keep(name):
+                seen.add(key)
+                self.items.append((name, key[0], label))
+        self._vecs = None
+        self._by_label: dict[str, tuple] = {}
+
+    def __bool__(self) -> bool:
+        return bool(self.items)
+
+    def _prepare(self) -> None:
+        if self._vecs is not None:
+            return
+        self._vecs = self.embed([c[0] for c in self.items])
+        if hasattr(self._vecs, "shape"):
+            import numpy as np
+
+            vecs = np.asarray(self._vecs, dtype=np.float32)
+            for label in {c[2] for c in self.items}:
+                idx = np.array([i for i, c in enumerate(self.items) if c[2] == label])
+                self._by_label[label] = (idx, vecs[idx])
+
+    def best(self, name: str, label: str, vec) -> tuple[float, str | None]:
+        """Highest similarity of `vec` to a rival of `name` with the same label."""
+        if not self.items:
+            return -1.0, None
+        self._prepare()
+        own = self.key_fn(name)
+        if self._by_label or hasattr(self._vecs, "shape"):
+            import numpy as np
+
+            if label not in self._by_label:
+                return -1.0, None
+            idx, mat = self._by_label[label]
+            sims = mat @ np.asarray(vec, dtype=np.float32)
+            k = min(self.top_k, len(sims))
+            top = np.argpartition(-sims, k - 1)[:k]
+            for j in top[np.argsort(-sims[top])]:
+                item = self.items[int(idx[j])]
+                if not _same_or_nested(item[1], own):
+                    return float(sims[j]), item[0]
+            return -1.0, None
+        best, best_name = -1.0, None
+        for (cname, ckey, clabel), cvec in zip(self.items, self._vecs):
+            if clabel != label or _same_or_nested(ckey, own):
+                continue
+            sim = _dot(vec, cvec)
+            if sim > best:
+                best, best_name = sim, cname
+        return best, best_name
+
+
 class NerSpanFinder:
     """NER proposes, LaBSE picks, rules verify.
 
@@ -344,49 +498,24 @@ class NerSpanFinder:
     """
 
     def __init__(self, ner: NerFn, embed: EmbedFn, *, min_similarity: float = 0.5,
-                 contrast: Sequence[tuple[str, str]] = (), contrast_margin: float = 0.02):
+                 contrast: Sequence[tuple[str, str]] = (), contrast_margin: float = 0.02,
+                 extra_checks: Sequence[Callable[[str, str, str], list[str]]] = ()):
+        self.extra_checks = tuple(extra_checks)  # (vi, label, en) -> reasons, after verify_pair
         self.ner = ner
         self.embed = embed
         self.min_similarity = min_similarity
         self.contrast_margin = contrast_margin
-        seen: set[tuple[frozenset, str]] = set()
-        self._contrast: list[tuple[str, frozenset, str]] = []
-        for vi, label in contrast:
-            key = (content_key(vi), label)
-            if not _VI_LETTERS_RE.search(vi):
-                continue  # English text in the VI column is no rival name
-            if key[0] and key not in seen:
-                seen.add(key)
-                self._contrast.append((vi, key[0], label))
-        self._contrast_vecs = None
+        # English text in the VI column is no rival name
+        self._contrast = ContrastIndex(contrast, embed, content_key, keep=lambda vi: bool(_VI_LETTERS_RE.search(vi)))
 
     def _contrast_best(self, vi: str, label: str, vec) -> tuple[float, str | None]:
-        """Highest similarity of `vec` to a contrast name of the same label that is not this name."""
-        if not self._contrast:
-            return -1.0, None
-        if self._contrast_vecs is None:
-            self._contrast_vecs = self.embed([c[0] for c in self._contrast])
-        own = content_key(vi)
-        if hasattr(self._contrast_vecs, "shape"):  # numpy embeddings: one matrix product
-            import numpy as np
-
-            sims = np.asarray(self._contrast_vecs) @ np.asarray(vec)
-            mask = np.array([c[2] == label and not _same_or_nested(c[1], own) for c in self._contrast])
-            if not mask.any():
-                return -1.0, None
-            idx = int(np.argmax(np.where(mask, sims, -np.inf)))
-            return float(sims[idx]), self._contrast[idx][0]
-        best, best_vi = -1.0, None
-        for (cvi, ckey, clabel), cvec in zip(self._contrast, self._contrast_vecs):
-            if clabel != label or _same_or_nested(ckey, own):
-                continue
-            sim = _dot(vec, cvec)
-            if sim > best:
-                best, best_vi = sim, cvi
-        return best, best_vi
+        return self._contrast.best(vi, label, vec)
 
     def _passes(self, vi: str, label: str, sim: float, cand: dict, vec) -> list[str]:
-        reasons = verify_pair(vi, label, clean_en_span(cand["text"]))
+        en = clean_en_span(cand["text"])
+        reasons = verify_pair(vi, label, en)
+        for check in self.extra_checks:
+            reasons += [r for r in check(vi, label, en) if r not in reasons]
         if not reasons and self._contrast:
             other, _ = self._contrast_best(vi, label, vec)
             if other > sim + self.contrast_margin:
@@ -439,7 +568,11 @@ class NerSpanFinder:
                 if not self._passes(vi, label, sim, cand, vec):
                     chosen = (sim, cand, vec)
                     break
+            if chosen:
+                check = lambda s_, c_, v_: self._passes(vi, label, s_, c_, v_)  # noqa: E731
+                chosen = snap_to_ner(prefer_longer(chosen, scored, check), scored, check, self.min_similarity)
             sim, best, best_vec = chosen or scored[0]
+            best = trim_possessive(best)
             en = clean_en_span(best["text"])
             reasons = self._passes(vi, label, sim, best, best_vec)
             if sim < self.min_similarity:
