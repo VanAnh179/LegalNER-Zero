@@ -50,12 +50,14 @@ def find(name):
     return hits[0]
 
 
+# Kaggle's Debian python has no ensurepip: make the venv without pip and install into it with the system pip
+# (`pip --python`), as T48 did.
 if not VENV.exists():
-    subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(VENV)], check=True)
+    subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", "--without-pip", str(VENV)], check=True)
 py = str(VENV / "bin" / "python")
-subprocess.run([py, "-m", "pip", "install", "--quiet", "--ignore-installed", "protobuf>=7.0,<8"], check=True, timeout=300)
-subprocess.run([py, "-m", "pip", "install", "--quiet", "gliner==0.2.30", "sentencepiece", "protobuf>=7.0,<8"],
-               check=True, timeout=600)
+pip = [sys.executable, "-m", "pip", "--python", py, "install", "--quiet"]
+subprocess.run(pip + ["--ignore-installed", "protobuf>=7.0,<8"], check=True, timeout=300)
+subprocess.run(pip + ["gliner==0.2.30", "sentencepiece", "protobuf>=7.0,<8"], check=True, timeout=600)
 log(subprocess.check_output([py, "-c", "import torch, gliner, transformers, sentence_transformers, numpy; "
                              "print(torch.__version__, torch.cuda.is_available(), gliner.__version__, "
                              "transformers.__version__, sentence_transformers.__version__)"], text=True).strip())
