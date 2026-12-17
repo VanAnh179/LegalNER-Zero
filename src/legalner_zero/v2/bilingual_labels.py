@@ -605,6 +605,50 @@ def summarize(records: Sequence[dict]) -> tuple[list[dict], Counter, Counter]:
     return unique, status_counts, entity_counts
 
 
+# Pair statuses trusted as M-ETA references (team decision 17/12): en2vi-only pairs are left out, because the EN->VI
+# finder often cuts the VI name short ("Luật Đất" for "Luật Đất đai"); the four kept groups hold ~93% of train pairs
+# and scored 27-30/30 strict in the reviewed sample.
+EAMT_REF_STATUSES = ("both", "vi2en", "relinked", "known_pair")
+
+
+def eamt_records(records: Sequence[dict], splits: Sequence[str] = ("public_test",),
+                 statuses: Sequence[str] = EAMT_REF_STATUSES) -> tuple[list[dict], Counter]:
+    """VI->EN input for eamt_eval, one record per bead: src = the VI text, ref = the human EN text, and every VI
+    entity with en_refs = the EN phrases of its pairs whose status is in `statuses`. An entity with no such pair keeps
+    en_refs [] (EPR and DECR still count it, M-ETA skips it). Excluded and untranslated beads are left out. `hyp` is
+    not set: eval_eamt.py takes the system output from --hyp-file, keyed by segment_id."""
+    keep = set(statuses)
+    out: list[dict] = []
+    counts: Counter = Counter()
+    for r in sorted(records, key=lambda r: (r["split"], r["sample_id"], r["bead"])):
+        if r["split"] not in splits:
+            continue
+        if r.get("excluded") or r.get("en_untranslated"):
+            counts["beads_skipped"] += 1
+            continue
+        refs: dict[int, list[str]] = {}
+        pair_status: dict[int, list[str]] = {}
+        for p in r["pairs"]:
+            counts[f"pairs_{'kept' if p['status'] in keep else 'dropped'}:{p['status']}"] += 1
+            if p["status"] in keep and p["en_text"] not in refs.setdefault(p["vi"], []):
+                refs[p["vi"]].append(p["en_text"])
+                pair_status.setdefault(p["vi"], []).append(p["status"])
+        entities = []
+        for k, e in enumerate(r["vi_entities"]):
+            if r["vi_text"][e["start"]:e["end"]] != e["text"]:
+                raise ValueError(f"{r['sample_id']}#{r['bead']}: entity {e['text']!r} is not at its offsets")
+            entities.append({"start": e["start"], "end": e["end"], "label": e["label"], "text": e["text"],
+                             "en_refs": refs.get(k, []), "pair_status": pair_status.get(k, [])})
+            counts["entities"] += 1
+            counts["entities_with_refs"] += bool(refs.get(k))
+        if not entities:
+            continue
+        counts["segments"] += 1
+        out.append({"segment_id": f"{r['sample_id']}#{r['bead']}", "doc_id": r["sample_id"], "split": r["split"],
+                    "src": r["vi_text"], "ref": r["en_text"], "entities": entities})
+    return out, counts
+
+
 # ---------------------------------------------------------------- excluded passages (alignment_review.jsonl)
 
 _MD_CHARS = set("*#`>|_\\")

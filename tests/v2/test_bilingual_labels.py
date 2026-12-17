@@ -440,6 +440,30 @@ class LongerSpanTest(unittest.TestCase):
         self.assertEqual(status[("train", CQ, "relinked")], 1)
         self.assertEqual(entities[("train", "vi", CQ, "ner", "relinked")], 1)
 
+    def test_eamt_records_keep_trusted_pairs_only(self):
+        from legalner_zero.v2.bilingual_labels import eamt_records
+        from legalner_zero.v2.eamt_eval import m_eta, prepare_records
+
+        rec = self._bead("Bộ Tư pháp và Luật Đất đai.", "Ministry of Justice and the Land Law.",
+                         [("Bộ Tư pháp", CQ), ("Luật Đất đai", VB)], [("Ministry of Justice", CQ), ("Land Law", VB)],
+                         [(0, 0, "vi2en"), (1, 1, "en2vi")])
+        for p in rec["pairs"]:
+            p["en_text"] = rec["en_entities"][p["en"]]["text"]
+        rec.update(split="public_test", bead=3)
+        skipped = {**rec, "bead": 4, "excluded": True}
+        untranslated = {**rec, "bead": 5, "en_untranslated": True}
+        train = {**rec, "split": "train"}
+        out, counts = eamt_records([untranslated, train, skipped, rec])
+        self.assertEqual([r["segment_id"] for r in out], ["x/1#3"])
+        self.assertEqual([(e["text"], e["en_refs"]) for e in out[0]["entities"]],
+                         [("Bộ Tư pháp", ["Ministry of Justice"]), ("Luật Đất đai", [])])  # en2vi-only left out
+        self.assertEqual((counts["beads_skipped"], counts["pairs_dropped:en2vi"], counts["entities_with_refs"]),
+                         (2, 1, 1))
+        # eval_eamt reads it as it is; the human reference as output finds every reference
+        records = prepare_records(out, {"x/1#3": out[0]["ref"]})
+        self.assertEqual((m_eta(records)["score"], m_eta(records)["coverage"]), (1.0, 0.5))
+        self.assertEqual(eamt_records([rec], statuses=("vi2en", "en2vi"))[1]["entities_with_refs"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
