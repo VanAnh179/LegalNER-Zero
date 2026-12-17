@@ -29,7 +29,7 @@
   "weight_decay": 0.01,
   "warmup_ratio": 0.05,
   "max_grad_norm": 1.0,
-  "max_seq_length": 2048,
+  "max_seq_length": 3072,
   "max_new_tokens": 512,
   "high_weight": 1.0,
   "medium_weight": 0.5,

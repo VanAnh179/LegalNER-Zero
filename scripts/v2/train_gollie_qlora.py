@@ -53,6 +53,25 @@ def _encode_sft_example(tokenizer, example: dict, max_seq_length: int) -> dict |
     }
 
 
+def _set_use_cache(model, enabled: bool) -> None:
+    if hasattr(model, "config") and hasattr(model.config, "use_cache"):
+        model.config.use_cache = enabled
+    get_base = getattr(model, "get_base_model", None)
+    if callable(get_base):
+        base = get_base()
+        if hasattr(base, "config") and hasattr(base.config, "use_cache"):
+            base.config.use_cache = enabled
+
+
+def _configure_greedy_generation(model) -> None:
+    gen_cfg = getattr(model, "generation_config", None)
+    if gen_cfg is not None:
+        gen_cfg.do_sample = False
+        for attr in ("temperature", "top_p", "top_k"):
+            if hasattr(gen_cfg, attr):
+                setattr(gen_cfg, attr, None)
+
+
 def _evaluate_gollie_on_dev(
     model,
     tokenizer,
@@ -60,13 +79,14 @@ def _evaluate_gollie_on_dev(
     *,
     context_mode: str,
     max_new_tokens: int,
-    batch_size: int = 4,
-) -> tuple[dict, list[dict]]:
+    batch_size: int = 8,
+) -> tuple[dict, dict, list[dict]]:
     import torch
 
     orig_padding_side = tokenizer.padding_side
     tokenizer.padding_side = "left"
     model.eval()
+    _configure_greedy_generation(model)
 
     prompts = []
     for row in dev_rows:
@@ -74,15 +94,14 @@ def _evaluate_gollie_on_dev(
         prompts.append(tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True))
 
     pred_rows: list[dict] = []
-    pred_map: dict[str, set[tuple[int, int, str]]] = {}
+    pred_map_raw: dict[str, set[tuple[int, int, str]]] = {}
+    pred_map_v3: dict[str, set[tuple[int, int, str]]] = {}
     gold_map = {
         r["segment_id"]: {(e["start"], e["end"], e["label"]) for e in r.get("entities", [])}
         for r in dev_rows
     }
 
-    for start in range(0, len(dev_rows), batch_size):
-        chunk_rows = dev_rows[start : start + batch_size]
-        chunk_prompts = prompts[start : start + batch_size]
+    def _decode_chunk(chunk_rows: list[dict], chunk_prompts: list[str]) -> None:
         inputs = tokenizer(chunk_prompts, return_tensors="pt", padding=True).to(model.device)
         prompt_len = inputs["input_ids"].shape[1]
         with torch.no_grad():
@@ -94,24 +113,47 @@ def _evaluate_gollie_on_dev(
             )
         for row, seq in zip(chunk_rows, outputs, strict=True):
             decoded = tokenizer.decode(seq[prompt_len:], skip_special_tokens=True)
-            ents = decode_and_project_gollie_output(
+            is_hdr = str(row.get("section_id", "")).endswith(":preamble")
+            ents_raw = decode_and_project_gollie_output(
                 decoded,
                 row["text"],
                 apply_view3=False,
-                is_document_header=str(row.get("section_id", "")).endswith(":preamble"),
+                is_document_header=is_hdr,
+            )
+            ents_v3 = decode_and_project_gollie_output(
+                decoded,
+                row["text"],
+                apply_view3=True,
+                is_document_header=is_hdr,
             )
             pred_rows.append(
                 {
                     "segment_id": row["segment_id"],
                     "text": row["text"],
-                    "entities": ents,
+                    "entities": ents_raw,
+                    "entities_view3": ents_v3,
                     "raw_output": decoded,
                 }
             )
-            pred_map[row["segment_id"]] = {(e["start"], e["end"], e["label"]) for e in ents}
+            pred_map_raw[row["segment_id"]] = {(e["start"], e["end"], e["label"]) for e in ents_raw}
+            pred_map_v3[row["segment_id"]] = {(e["start"], e["end"], e["label"]) for e in ents_v3}
+
+    for start in range(0, len(dev_rows), batch_size):
+        chunk_rows = dev_rows[start : start + batch_size]
+        chunk_prompts = prompts[start : start + batch_size]
+        try:
+            _decode_chunk(chunk_rows, chunk_prompts)
+        except torch.cuda.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            for r_one, p_one in zip(chunk_rows, chunk_prompts, strict=True):
+                _decode_chunk([r_one], [p_one])
 
     tokenizer.padding_side = orig_padding_side
-    return score_extended(gold_map, pred_map, threshold=0.5), pred_rows
+    return (
+        score_extended(gold_map, pred_map_raw, threshold=0.5),
+        score_extended(gold_map, pred_map_v3, threshold=0.5),
+        pred_rows,
+    )
 
 
 def train_gollie_qlora(
@@ -199,16 +241,21 @@ def train_gollie_qlora(
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "right"
 
+    device_map = {"": 0} if torch.cuda.is_available() else None
     base_model = AutoModelForCausalLM.from_pretrained(
         model_id,
         quantization_config=bnb_config,
-        device_map="auto",
+        device_map=device_map,
         torch_dtype=torch.float16,
         low_cpu_mem_usage=True,
         trust_remote_code=True,
     )
     base_model.config.use_cache = False
-    base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
+    base_model = prepare_model_for_kbit_training(
+        base_model,
+        use_gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
+    )
 
     lora_cfg = LoraConfig(
         r=int(config.get("lora_r", 16)),
@@ -221,10 +268,15 @@ def train_gollie_qlora(
     model = get_peft_model(base_model, lora_cfg)
     model.print_trainable_parameters()
 
-    max_seq_len = int(config.get("max_seq_length", 2048))
+    max_seq_len = int(config.get("max_seq_length", 3072))
     encoded = [e for ex in sft_examples if (e := _encode_sft_example(tokenizer, ex, max_seq_len)) is not None]
     if not encoded:
         raise RuntimeError("No SFT examples remained after max_seq_length filtering")
+    max_encoded_len = max(len(e["input_ids"]) for e in encoded)
+    print(
+        f"[setup] encoded={len(encoded)}/{len(sft_examples)} max_tokens={max_encoded_len} (limit={max_seq_len})",
+        flush=True,
+    )
 
     epochs = int(config.get("epochs", 3))
     batch_size = int(config.get("batch_size", 2))
@@ -255,10 +307,74 @@ def train_gollie_qlora(
     best_epoch = 0
     best_dev_preds: list[dict] = []
 
+    def _forward_and_backward_chunk(chunk: list[dict], scale: float) -> float:
+        max_len = max(len(item["input_ids"]) for item in chunk)
+        input_ids = torch.tensor(
+            [item["input_ids"] + [pad_id] * (max_len - len(item["input_ids"])) for item in chunk],
+            dtype=torch.long,
+            device=model.device,
+        )
+        attention_mask = torch.tensor(
+            [item["attention_mask"] + [0] * (max_len - len(item["attention_mask"])) for item in chunk],
+            dtype=torch.long,
+            device=model.device,
+        )
+        labels = torch.tensor(
+            [item["labels"] + [-100] * (max_len - len(item["labels"])) for item in chunk],
+            dtype=torch.long,
+            device=model.device,
+        )
+        weights = torch.tensor([item["sample_weight"] for item in chunk], dtype=torch.float32, device=model.device)
+
+        outputs = model(input_ids=input_ids, attention_mask=attention_mask)
+        # Slice logits strictly to non-masked assistant completion tokens to avoid multi-GB full-sequence softmax buffers.
+        per_sample_losses = []
+        for idx in range(input_ids.size(0)):
+            s_labels = labels[idx, 1:]
+            valid_pos = s_labels != -100
+            if not bool(valid_pos.any()):
+                per_sample_losses.append(outputs.logits[idx, 0, 0] * 0.0)
+                continue
+            s_logits = outputs.logits[idx, :-1, :][valid_pos]
+            per_sample_losses.append(F.cross_entropy(s_logits, s_labels[valid_pos], reduction="mean"))
+        per_sample = torch.stack(per_sample_losses)
+        loss = (per_sample * weights).sum() / weights.sum().clamp(min=1e-6)
+        (loss * scale).backward()
+        return float(loss.detach().cpu())
+
+    def _write_summary_snapshot() -> dict:
+        snapshot = {
+            "dry_run": False,
+            "base_model": model_id,
+            "lora": {
+                "r": int(config.get("lora_r", 16)),
+                "alpha": int(config.get("lora_alpha", 32)),
+                "dropout": float(config.get("lora_dropout", 0.05)),
+                "target_modules": list(config["lora_target_modules"]),
+            },
+            "max_seq_length": max_seq_len,
+            "max_encoded_tokens": max_encoded_len,
+            "context_mode": ctx_mode,
+            "zero_shot_purity": config["zero_shot_purity"],
+            "sft_stats": sft_stats,
+            "encoded_examples": len(encoded),
+            "best_epoch": best_epoch,
+            "best_silver_dev_exact_f1": round(best_f1, 6) if best_f1 >= 0.0 else None,
+            "epochs": epoch_history,
+            "wall_seconds": round(perf_counter() - t_start, 3),
+        }
+        if input_sha256:
+            snapshot["input_sha256"] = input_sha256
+        tmp_path = out_dir / "train_gollie_summary.json.tmp"
+        tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(out_dir / "train_gollie_summary.json")
+        return snapshot
+
+    oom_fallbacks = 0
     for epoch in range(1, epochs + 1):
         t_ep = perf_counter()
         model.train()
-        model.config.use_cache = False
+        _set_use_cache(model, False)
         rng.shuffle(encoded)
         optimizer.zero_grad()
 
@@ -266,39 +382,17 @@ def train_gollie_qlora(
         num_batches = 0
         for step, start in enumerate(range(0, len(encoded), batch_size), start=1):
             batch = encoded[start : start + batch_size]
-            max_len = max(len(item["input_ids"]) for item in batch)
-            input_ids = torch.tensor(
-                [item["input_ids"] + [pad_id] * (max_len - len(item["input_ids"])) for item in batch],
-                dtype=torch.long,
-                device=model.device,
-            )
-            attention_mask = torch.tensor(
-                [item["attention_mask"] + [0] * (max_len - len(item["attention_mask"])) for item in batch],
-                dtype=torch.long,
-                device=model.device,
-            )
-            labels = torch.tensor(
-                [item["labels"] + [-100] * (max_len - len(item["labels"])) for item in batch],
-                dtype=torch.long,
-                device=model.device,
-            )
-            weights = torch.tensor([item["sample_weight"] for item in batch], dtype=torch.float32, device=model.device)
-
-            outputs = model(input_ids=input_ids, attention_mask=attention_mask)
-            shift_logits = outputs.logits[:, :-1, :].contiguous()
-            shift_labels = labels[:, 1:].contiguous()
-            per_token = F.cross_entropy(
-                shift_logits.view(-1, shift_logits.size(-1)),
-                shift_labels.view(-1),
-                ignore_index=-100,
-                reduction="none",
-            ).view(shift_labels.size())
-            valid_mask = (shift_labels != -100).float()
-            per_sample = (per_token * valid_mask).sum(dim=1) / valid_mask.sum(dim=1).clamp(min=1.0)
-            loss = (per_sample * weights).sum() / weights.sum().clamp(min=1e-6)
-
-            (loss / grad_accum).backward()
-            running_loss += float(loss.detach().cpu())
+            try:
+                step_loss = _forward_and_backward_chunk(batch, 1.0 / grad_accum)
+            except torch.cuda.OutOfMemoryError:
+                oom_fallbacks += 1
+                torch.cuda.empty_cache()
+                total_w = sum(item["sample_weight"] for item in batch) or 1.0
+                step_loss = 0.0
+                for item in batch:
+                    item_frac = item["sample_weight"] / total_w
+                    step_loss += item_frac * _forward_and_backward_chunk([item], item_frac / grad_accum)
+            running_loss += step_loss
             num_batches += 1
 
             if step % grad_accum == 0 or step == steps_per_epoch:
@@ -307,13 +401,22 @@ def train_gollie_qlora(
                 scheduler.step()
                 optimizer.zero_grad()
 
+            if step % 100 == 0 or step == steps_per_epoch:
+                elapsed = perf_counter() - t_ep
+                eta = elapsed * (steps_per_epoch - step) / max(step, 1)
+                print(
+                    f"[epoch {epoch}/{epochs} step {step}/{steps_per_epoch}] "
+                    f"avg_loss={running_loss / num_batches:.4f} elapsed={elapsed:.1f}s eta={eta:.1f}s oom_fb={oom_fallbacks}",
+                    flush=True,
+                )
+
         # Save LoRA adapter checkpoint at EVERY epoch.
         ckpt_dir = out_dir / f"checkpoint_epoch_{epoch}"
         model.save_pretrained(str(ckpt_dir))
         tokenizer.save_pretrained(str(ckpt_dir))
 
-        model.config.use_cache = True
-        dev_ext, dev_preds = _evaluate_gollie_on_dev(
+        _set_use_cache(model, True)
+        dev_ext, dev_ext_v3, dev_preds = _evaluate_gollie_on_dev(
             model,
             tokenizer,
             dev_rows,
@@ -325,10 +428,16 @@ def train_gollie_qlora(
             "epoch": epoch,
             "checkpoint": ckpt_dir.name,
             "train_loss": round(running_loss / max(num_batches, 1), 6),
+            "oom_fallbacks_cumulative": oom_fallbacks,
             "silver_dev_exact_f1": round(dev_f1, 6),
+            "silver_dev_exact_precision": round(dev_ext["micro"]["exact"]["precision"] or 0.0, 6),
+            "silver_dev_exact_recall": round(dev_ext["micro"]["exact"]["recall"] or 0.0, 6),
             "silver_dev_iou_f1": round(dev_ext["micro"]["iou"]["f1"] or 0.0, 6),
             "silver_dev_co_quan_f1": round(dev_ext["CO_QUAN"]["exact"]["f1"] or 0.0, 6),
             "silver_dev_van_ban_f1": round(dev_ext["VAN_BAN"]["exact"]["f1"] or 0.0, 6),
+            "silver_dev_errors": dev_ext["micro"]["errors"],
+            "silver_dev_view3_exact_f1": round(dev_ext_v3["micro"]["exact"]["f1"] or 0.0, 6),
+            "silver_dev_view3_iou_f1": round(dev_ext_v3["micro"]["iou"]["f1"] or 0.0, 6),
             "epoch_seconds": round(perf_counter() - t_ep, 2),
         }
         epoch_history.append(ep_record)
@@ -341,30 +450,12 @@ def train_gollie_qlora(
             best_dir = out_dir / "best_adapter"
             model.save_pretrained(str(best_dir))
             tokenizer.save_pretrained(str(best_dir))
+            _write_jsonl(out_dir / "silver_dev_predictions.jsonl", best_dev_preds)
+
+        _write_summary_snapshot()
 
     _write_jsonl(out_dir / "silver_dev_predictions.jsonl", best_dev_preds)
-    summary = {
-        "dry_run": False,
-        "base_model": model_id,
-        "lora": {
-            "r": int(config.get("lora_r", 16)),
-            "alpha": int(config.get("lora_alpha", 32)),
-            "dropout": float(config.get("lora_dropout", 0.05)),
-        },
-        "context_mode": ctx_mode,
-        "zero_shot_purity": config["zero_shot_purity"],
-        "sft_stats": sft_stats,
-        "encoded_examples": len(encoded),
-        "best_epoch": best_epoch,
-        "best_silver_dev_exact_f1": round(best_f1, 6),
-        "epochs": epoch_history,
-        "wall_seconds": round(perf_counter() - t_start, 3),
-    }
-    if input_sha256:
-        summary["input_sha256"] = input_sha256
-    (out_dir / "train_gollie_summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    summary = _write_summary_snapshot()
     return summary
 
 
