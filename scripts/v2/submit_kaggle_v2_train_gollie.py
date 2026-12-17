@@ -19,6 +19,8 @@ def build_kaggle_gollie_script(
     config_json: str,
     *,
     context_mode: str,
+    b2_base_model: str = "Qwen/Qwen2.5-14B-Instruct",
+    b2_batch_size: int = 4,
 ) -> str:
     return f'''import datetime
 import glob
@@ -34,10 +36,13 @@ import zipfile
 WORK = Path("/kaggle/working")
 OUT_DIR = WORK / "gollie_qlora"
 START = time.monotonic()
+B2_BASE_MODEL = {b2_base_model!r}
+B2_BATCH_SIZE = {int(b2_batch_size)}
 STATUS = {{
     "state": "initializing",
     "utc_started": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "context_mode": {context_mode!r},
+    "b2_base_model": B2_BASE_MODEL or None,
 }}
 
 
@@ -141,6 +146,101 @@ def main() -> None:
             env=env,
         )
 
+        # Save M2 artifacts immediately before starting B2 so M2 is safe even if B2 hits any runtime issue.
+        zip_path = WORK / "gollie_qlora_bundle.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fp in sorted(OUT_DIR.rglob("*")):
+                if fp.is_file():
+                    zf.write(fp, arcname=fp.relative_to(OUT_DIR).as_posix())
+        STATUS["m2_summary"] = json.loads((OUT_DIR / "train_gollie_summary.json").read_text(encoding="utf-8"))
+        STATUS["m2_wall_seconds"] = round(time.monotonic() - START, 3)
+
+        if B2_BASE_MODEL:
+            STATUS["state"] = "evaluating_b2"
+            save_status()
+            log(f"M2 completed in {{STATUS['m2_wall_seconds']}}s; running B2 0-shot ceiling ({{B2_BASE_MODEL}}) on silver_dev")
+            b2_preds_path = OUT_DIR / "b2_silver_dev_predictions.jsonl"
+            b2_summary_path = OUT_DIR / "b2_silver_dev_summary.json"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(infer_path),
+                    "--input", str(dev_path),
+                    "--out", str(b2_preds_path),
+                    "--summary-out", str(b2_summary_path),
+                    "--base-model", B2_BASE_MODEL,
+                    "--context-mode", {context_mode!r},
+                    "--batch-size", str(B2_BATCH_SIZE),
+                ],
+                check=True,
+                env=env,
+            )
+
+            # Score M2 vs B2 (raw & +View3) with Paired Bootstrap 95% CI on silver_dev.
+            sys.path.insert(0, directory)
+            from legalner_zero.v2.gollie_training import decode_and_project_gollie_output
+            from legalner_zero.v2.score_extended import paired_bootstrap, score_extended
+
+            dev_rows = [json.loads(line) for line in dev_path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+            gold_map = {{
+                r["segment_id"]: {{(e["start"], e["end"], e["label"]) for e in r.get("entities", [])}}
+                for r in dev_rows
+            }}
+            dev_by_id = {{r["segment_id"]: r for r in dev_rows}}
+
+            def _load_pred_maps(pred_file: Path):
+                raw_map, v3_map = {{}}, {{}}
+                rows_p = [json.loads(line) for line in pred_file.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+                for p in rows_p:
+                    sid = p["segment_id"]
+                    raw_map[sid] = {{(e["start"], e["end"], e["label"]) for e in p.get("entities", [])}}
+                    if "entities_view3" in p:
+                        v3_ents = p["entities_view3"]
+                    else:
+                        src = dev_by_id[sid]
+                        v3_ents = decode_and_project_gollie_output(
+                            p.get("raw_output", ""),
+                            src["text"],
+                            apply_view3=True,
+                            is_document_header=str(src.get("section_id", "")).endswith(":preamble"),
+                        )
+                    v3_map[sid] = {{(e["start"], e["end"], e["label"]) for e in v3_ents}}
+                return raw_map, v3_map
+
+            m2_raw, m2_v3 = _load_pred_maps(OUT_DIR / "silver_dev_predictions.jsonl")
+            b2_raw, b2_v3 = _load_pred_maps(b2_preds_path)
+
+            comparison = {{
+                "eval_split": "silver_dev.jsonl",
+                "segments": len(dev_rows),
+                "context_mode": {context_mode!r},
+                "m2_base_model": STATUS["m2_summary"]["base_model"],
+                "m2_best_epoch": STATUS["m2_summary"]["best_epoch"],
+                "b2_base_model": B2_BASE_MODEL,
+                "b2_infer_summary": json.loads(b2_summary_path.read_text(encoding="utf-8")),
+                "m2_raw": score_extended(gold_map, m2_raw, threshold=0.5),
+                "m2_view3": score_extended(gold_map, m2_v3, threshold=0.5),
+                "b2_raw": score_extended(gold_map, b2_raw, threshold=0.5),
+                "b2_view3": score_extended(gold_map, b2_v3, threshold=0.5),
+                "paired_bootstrap_raw_m2_vs_b2": paired_bootstrap(
+                    gold_map, m2_raw, b2_raw, threshold=0.5, n_resamples=2000, seed=20261215
+                ),
+                "paired_bootstrap_view3_m2_vs_b2": paired_bootstrap(
+                    gold_map, m2_v3, b2_v3, threshold=0.5, n_resamples=2000, seed=20261215
+                ),
+            }}
+            (OUT_DIR / "m2_vs_b2_silver_dev_comparison.json").write_text(
+                json.dumps(comparison, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            STATUS["b2_summary"] = comparison["b2_infer_summary"]
+            STATUS["m2_vs_b2_headline"] = {{
+                "m2_raw_exact_f1": comparison["m2_raw"]["micro"]["exact"]["f1"],
+                "m2_view3_exact_f1": comparison["m2_view3"]["micro"]["exact"]["f1"],
+                "b2_raw_exact_f1": comparison["b2_raw"]["micro"]["exact"]["f1"],
+                "b2_view3_exact_f1": comparison["b2_view3"]["micro"]["exact"]["f1"],
+            }}
+            log("M2 vs B2 headline: " + json.dumps(STATUS["m2_vs_b2_headline"]))
+
     zip_path = WORK / "gollie_qlora_bundle.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fp in sorted(OUT_DIR.rglob("*")):
@@ -174,6 +274,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--distill-kernel", help="Optional Kaggle kernel slug providing silver outputs")
     parser.add_argument("--context-mode", default="heading_only", choices=CONTEXT_MODES)
     parser.add_argument("--config", type=Path, default=Path("configs/v2/train_gollie_qlora.json"))
+    parser.add_argument("--b2-base-model", default="Qwen/Qwen2.5-14B-Instruct", help="Optional 0-shot B2 ceiling model on silver_dev (pass '' to skip)")
+    parser.add_argument("--b2-batch-size", type=int, default=4)
     parser.add_argument("--accelerator", default="NvidiaTeslaT4", choices=("NvidiaTeslaT4", "NvidiaTeslaP100"))
     parser.add_argument("--kaggle-bin", default="kaggle")
     parser.add_argument("--dry-run", action="store_true", help="Build kernel bundle locally without pushing")
@@ -214,6 +316,8 @@ def main(argv: list[str] | None = None) -> None:
         infer_source,
         config_json,
         context_mode=args.context_mode,
+        b2_base_model=args.b2_base_model,
+        b2_batch_size=args.b2_batch_size,
     )
 
     metadata = {
