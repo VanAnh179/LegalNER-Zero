@@ -1,0 +1,180 @@
+{
+  "version": "g2-v1",
+  "locked_on": "2026-12-17",
+  "purpose": "Gate 2 locked evaluation. Every system below is fixed before any Gate 2 inference: checkpoints, thresholds, context modes and decoding were chosen on silver_dev only. Each (system, input, context mode) is run once; nothing here may be changed after the first Gate 2 run.",
+  "zero_shot_purity": {
+    "n_train_human": 0,
+    "k_prompt_shots": 0,
+    "n_val_human": 0
+  },
+  "selection_data": {
+    "note": "The only data used to train or select any system (Gate 1 silver). No overlap with dev40/test120: 0 shared segment_id, 0 shared sample_id, 0 shared text (checked 17/12).",
+    "silver_train.jsonl": "5c0937cfc188dca7cb3eb3183723005f729585a9e5db24ee68a28aeb9f3e0d11",
+    "silver_train_mono.jsonl": "bf416225bc93f5d8f6d70700b34f73e691034dbc1ebb35cd16a17c5a7e25f885",
+    "silver_dev.jsonl": "9c0e738f26a7b611724d39803927ce9acd5b9b320ba0f54ef34c30814ad3a93a"
+  },
+  "eval_inputs": {
+    "note": "Label-free files built by scripts/v2/prepare_g2_eval_inputs.py (gold entities removed). Tier A heading is the segment's own; before/after come from the v1 A/B context audits.",
+    "tier_a": {
+      "dev40": {
+        "file": "tier_a_dev40.jsonl",
+        "rows": 40,
+        "sha256": "ccd9179107525cbffd01d689475ae3d971fbdb517263e1e722ea8c12259b4343",
+        "sources": {
+          "dev_sample_40.jsonl": "30f709b059b8643dda6587261be899d73e6eccedd2872792466e8b8d695c0a4e",
+          "context_audit.jsonl (dev40 A/B, T09)": "e52dc3734e50e31e4ac123c7c1c1548f9a669eecd1528b2ab0f6f2d545516147"
+        }
+      },
+      "test120": {
+        "file": "tier_a_test120.jsonl",
+        "rows": 120,
+        "sha256": "b4fd3abc64086b6d9a2742f6541678c1a0fc4b1edb4266addc88ea902399d106",
+        "sources": {
+          "test_sample_120.jsonl": "fc46394f8f5619b7fe5cbf5f744e84e9d7664fa341a211e83e14ca8eba0bd16d",
+          "context_audit.jsonl (test120 A/B, bundle 20261202)": "94327ca0e33e0da54d58b3cb7838aed3c5f6bce45718fbe7bc6ac73378aeb130"
+        }
+      }
+    },
+    "tier_b": {
+      "pap_ner_test_full": {
+        "file": "tier_b_pap_ner_test_full.jsonl",
+        "rows": 10278,
+        "sha256": "513230e491c73126111a3c92867173df07bcef421d53802d91ca756432f14c7d",
+        "sources": {
+          "pap_ner_test_full.jsonl (T39)": "85d491cba07eec3c3c69648bb58d98ef9e99c20135c4b287251ca2a7744a99ef"
+        }
+      },
+      "pap_ner_test_2000": {
+        "file": "tier_b_pap_ner_test_2000.jsonl",
+        "rows": 2000,
+        "sha256": "97102b2330e008c3546d2904cda3a9b4f7f2ba70f5516cc4797dad05e480980a",
+        "subset_of": "pap_ner_test_full",
+        "sources": {
+          "pap_ner_test_2000.jsonl (T39)": "3b2b7fa9bf51b8affacb990f3e9ee94f6573e71d91da0696bf54c4b8bd33fede"
+        }
+      },
+      "pap_ner_mt_200": {
+        "file": "tier_b_pap_ner_mt_200.jsonl",
+        "rows": 200,
+        "sha256": "6fcb0ab64dab0ced806caec68d15c0de41b79206fcacb35e6bc34c4d9cfbf6ff",
+        "subset_of": "pap_ner_test_full",
+        "sources": {
+          "pap_ner_mt_200.jsonl (T39)": "3bdfdd95ecce80aec82ae21708d6ee4ab6ad2b22aab092bf83fe012ada3ed098"
+        }
+      }
+    },
+    "tier_c": {
+      "intlawner_test": {
+        "file": "tier_c_intlawner_test.jsonl",
+        "rows": 605,
+        "sha256": "b3d72971e85788a4c6185ead8074506bc80e1b5f26b88106aaa5cf8004b4f223",
+        "sources": {
+          "intlawner_test_mapped.jsonl (T39)": "2ac53ba2bc6c909b0d3f4653d11341c4acbd8854928f51ee31c4b60899d4fa9e"
+        }
+      }
+    }
+  },
+  "gold": {
+    "note": "Read only by the scorer, after inference.",
+    "dev40": {"file": "data/annotations/dev40_reviewed_labels.jsonl", "sha256": "147af8561a9ad7067be0fa0eb677f651997f50055dc56a0b74bd29ba8bb14bd4"},
+    "test120": {"file": "data/annotations/test120_reviewed_labels.jsonl", "sha256": "c198c1af523824ac904ff7489d475dfff9c73ea38df293a49056d4e6252531c8"},
+    "pap_ner_test_full": {"file": "pap_ner_test_full.jsonl (T39)", "sha256": "85d491cba07eec3c3c69648bb58d98ef9e99c20135c4b287251ca2a7744a99ef"},
+    "pap_ner_test_2000": {"file": "pap_ner_test_2000.jsonl (T39)", "sha256": "3b2b7fa9bf51b8affacb990f3e9ee94f6573e71d91da0696bf54c4b8bd33fede"},
+    "pap_ner_mt_200": {"file": "pap_ner_mt_200.jsonl (T39)", "sha256": "3bdfdd95ecce80aec82ae21708d6ee4ab6ad2b22aab092bf83fe012ada3ed098"},
+    "intlawner_test": {"file": "intlawner_test_mapped.jsonl (T39)", "sha256": "2ac53ba2bc6c909b0d3f4653d11341c4acbd8854928f51ee31c4b60899d4fa9e"}
+  },
+  "systems": {
+    "B1": {
+      "family": "gliner",
+      "description": "GLiNER 0-shot baseline, untrained (T41 setting)",
+      "model": {"hf_repo": "urchade/gliner_multi-v2.1", "revision": "443d26d654e0324125a96bebd8e796c14ff2efe6"},
+      "label_style": "en_desc",
+      "context_mode": "no_context",
+      "thresholds": {"CO_QUAN": 0.5, "VAN_BAN": 0.5}
+    },
+    "M1-mono": {
+      "family": "gliner",
+      "description": "LegalGLiNER-Zero trained on silver_train_mono (T48), best epoch 4",
+      "checkpoint": {
+        "kaggle_kernel_output": "pengunins/legalner-v2-m1-mono",
+        "zip": "gliner_v2_mono_best.zip",
+        "zip_sha256": "a232777fe6db67a2a4f004ceb756d919224584d337f966c7cec8e0a2ba0b17db",
+        "pytorch_model_sha256": "82ea78f2ab8f66f6731ad8976ccab9e07b32cef914d914b11bb5ac8dbfd0f9dd"
+      },
+      "label_style": "en_desc",
+      "context_mode": "no_context",
+      "thresholds": {"CO_QUAN": 0.70, "VAN_BAN": 0.55},
+      "threshold_source": "per-label sweep on silver_dev at the best epoch (train_gliner_summary.json best_thresholds)"
+    },
+    "M1-biling": {
+      "family": "gliner",
+      "description": "LegalGLiNER-Zero trained on silver_train, no VAN_BAN oversampling (T48), best epoch 4",
+      "checkpoint": {
+        "kaggle_kernel_output": "pengunins/legalner-v2-m1-biling",
+        "zip": "gliner_v2_biling_best.zip",
+        "zip_sha256": "2764a8a48039b35526b1fcf9fd6db417af349faf9df730a289df77f928043283",
+        "pytorch_model_sha256": "86e65d33ab8134145f7cafd226cd90d37194568c6c394d49ab3c1df00273923c"
+      },
+      "label_style": "en_desc",
+      "context_mode": "no_context",
+      "thresholds": {"CO_QUAN": 0.65, "VAN_BAN": 0.30},
+      "threshold_source": "per-label sweep on silver_dev at the best epoch (train_gliner_summary.json best_thresholds)"
+    },
+    "M1-full": {
+      "family": "gliner",
+      "primary": true,
+      "description": "LegalGLiNER-Zero, the M1 system of record (T48 lock), best epoch 6",
+      "checkpoint": {
+        "kaggle_kernel_output": "pengunins/legalner-v2-m1-full",
+        "zip": "gliner_v2_full_best.zip",
+        "zip_sha256": "e09dacc4a82e9c8ec3a15f3ec086caead8817558a6391d1a3ad9db7b3719c6c4",
+        "pytorch_model_sha256": "aa3625eea569ddc5e4ea53b16cb92e9e12cb9fb9bec21ce1f3c3227c9a25bdcd"
+      },
+      "label_style": "en_desc",
+      "context_mode": "no_context",
+      "thresholds": {"CO_QUAN": 0.60, "VAN_BAN": 0.45},
+      "threshold_source": "T48 lock: per-label sweep on silver_dev, no_context"
+    },
+    "M2": {
+      "family": "gollie",
+      "description": "LegalGoLLIE-Zero, Qwen2.5-3B-Instruct 4-bit QLoRA r=16, epoch 3 (T49 lock)",
+      "base_model": "Qwen/Qwen2.5-3B-Instruct",
+      "adapter": {
+        "source": "T49 handoff best_adapter (kernel abcdefgh234/legalner-v2-gollie-m2-b2), identical to checkpoint_epoch_3",
+        "epoch": 3,
+        "adapter_model_sha256": "e35cd2a2223a10588034a7db313556f820426e0ece9da23f62d64943ee1427e8",
+        "adapter_config_sha256": "50c57a33d9a70a746460e65fa5643a03bf8c757aa9d077ab20d2e2cff877f716"
+      },
+      "quantization": "4-bit NF4, double quant, float16 compute",
+      "context_mode": "heading_only",
+      "decoding": {"do_sample": false, "max_new_tokens": 512},
+      "variants": ["raw", "view3"]
+    },
+    "B2": {
+      "family": "gollie",
+      "description": "Qwen2.5-14B-Instruct 0-shot ceiling, untrained (same model as the silver teacher, so its silver_dev score is not a true ceiling)",
+      "base_model": "Qwen/Qwen2.5-14B-Instruct",
+      "adapter": null,
+      "quantization": "4-bit NF4, double quant, float16 compute",
+      "context_mode": "heading_only",
+      "decoding": {"do_sample": false, "max_new_tokens": 512},
+      "variants": ["raw", "view3"]
+    }
+  },
+  "context_ablation": {
+    "system": "M1-full",
+    "tiers": ["tier_a"],
+    "modes": ["heading_only", "neighbors_only", "full_b", "selective_gating"],
+    "thresholds": "same as M1-full, so only the context changes",
+    "note": "Tier B and C are isolated sentences with no heading or neighbors, so only no_context is run there."
+  },
+  "runs": {
+    "gliner": {"tiers": ["tier_a", "tier_b", "tier_c"], "systems": ["B1", "M1-mono", "M1-biling", "M1-full"]},
+    "gollie": {"tiers": ["tier_a", "tier_b", "tier_c"], "systems": ["M2", "B2"]}
+  },
+  "scoring": {
+    "tier_a": {"labels": ["CO_QUAN", "VAN_BAN"], "metrics": ["exact", "iou>=0.5"]},
+    "tier_b": {"labels": ["CO_QUAN", "VAN_BAN"], "metrics": ["exact", "iou>=0.5"], "note": "PAP_NER keeps article indexes and titles inside spans (T39): report exact and IoU side by side; mt_200 has entities in all 200 sentences."},
+    "tier_c": {"labels": ["VAN_BAN"], "metrics": ["exact", "iou>=0.5"], "note": "IntLawNER has no agency labels: score with --labels VAN_BAN, CO_QUAN predictions ignored."}
+  }
+}
