@@ -19,7 +19,9 @@ from legalner_zero.v2.locked_eval import read_jsonl, sha256_file, write_jsonl, w
 PAREN_ACRONYM_RE = re.compile(
     r"([A-ZĐÀ-Ỹ][^\n()]{4,90}?)\s*\(\s*(?:sau đây gọi (?:tắt )?là\s+)?[\"“']?([A-ZĐ]{2,10})[\"”']?\s*\)"
 )
-DOC_CODE_RE = re.compile(r"\b\d{1,4}/\d{4}/[A-ZĐ0-9-]+\b")
+DOC_CODE_RE = re.compile(
+    r"\b\d{1,4}(?:/\d{4})?[/-][A-ZĐ]{1,6}(?:[/-][A-ZĐa-zđ0-9]{1,8})+\b"
+)
 
 STANDARD_VI_ACRONYMS: dict[str, tuple[str, ...]] = {
     "UBND": ("ủy ban nhân dân",),
@@ -50,6 +52,19 @@ STANDARD_VI_ACRONYMS: dict[str, tuple[str, ...]] = {
 
 def _norm_key(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).strip().split()).casefold()
+
+
+def _expand_leading_acronym(norm_vi: str) -> list[str]:
+    """Expand a leading standard Vietnamese legal acronym, e.g. 'ubnd cấp tỉnh' -> 'ủy ban nhân dân cấp tỉnh'."""
+    parts = norm_vi.split(" ", 1)
+    head = parts[0].upper()
+    if head not in STANDARD_VI_ACRONYMS:
+        return []
+    rest = parts[1] if len(parts) > 1 else ""
+    out: list[str] = []
+    for full in STANDARD_VI_ACRONYMS[head]:
+        out.append(f"{full} {rest}".strip() if rest else full)
+    return out
 
 
 def _initialism(phrase: str) -> str:
@@ -148,33 +163,38 @@ def build_document_entity_table(
             if not re.fullmatch(r"[A-ZĐ]{2,10}", canon_surf):
                 doc_full_by_label[lab].append((nk, canon_surf))
 
-        # Resolve acronyms -> full_name within the same document.
+        # Resolve acronyms -> full_name within the same document (both standalone and leading-acronym forms).
         acronym_to_target: dict[tuple[str, str], tuple[str, str]] = {}
         for (nk, lab), g in list(groups.items()):
             surf = g["surface_counts"].most_common(1)[0][0]
             upper_surf = surf.upper()
-            if not re.fullmatch(r"[A-ZĐ]{2,10}", upper_surf):
-                continue
             target_key = None
-            # 1) Explicit parenthetical definition in this document
-            if upper_surf in explicit_acronyms:
-                exp_nk = _norm_key(explicit_acronyms[upper_surf])
-                for cand_nk, _ in doc_full_by_label[lab]:
-                    if cand_nk == exp_nk or exp_nk.endswith(cand_nk) or cand_nk.endswith(exp_nk):
-                        target_key = (cand_nk, lab)
-                        break
-            # 2) Standard Vietnamese legal acronym matching a full entity in this document
-            if target_key is None and upper_surf in STANDARD_VI_ACRONYMS:
-                prefixes = STANDARD_VI_ACRONYMS[upper_surf]
-                for cand_nk, _ in doc_full_by_label[lab]:
-                    if any(cand_nk == p or cand_nk.startswith(p + " ") for p in prefixes):
-                        target_key = (cand_nk, lab)
-                        break
-            # 3) Exact initialism match with a full entity in this document
-            if target_key is None:
-                for cand_nk, cand_surf in doc_full_by_label[lab]:
-                    if _initialism(cand_surf) == upper_surf:
-                        target_key = (cand_nk, lab)
+            if re.fullmatch(r"[A-ZĐ]{2,10}", upper_surf):
+                # 1) Explicit parenthetical definition in this document
+                if upper_surf in explicit_acronyms:
+                    exp_nk = _norm_key(explicit_acronyms[upper_surf])
+                    for cand_nk, _ in doc_full_by_label[lab]:
+                        if cand_nk == exp_nk or exp_nk.endswith(cand_nk) or cand_nk.endswith(exp_nk):
+                            target_key = (cand_nk, lab)
+                            break
+                # 2) Standard Vietnamese legal acronym matching a full entity in this document
+                if target_key is None and upper_surf in STANDARD_VI_ACRONYMS:
+                    prefixes = STANDARD_VI_ACRONYMS[upper_surf]
+                    for cand_nk, _ in doc_full_by_label[lab]:
+                        if any(cand_nk == p or cand_nk.startswith(p + " ") for p in prefixes):
+                            target_key = (cand_nk, lab)
+                            break
+                # 3) Exact initialism match with a full entity in this document
+                if target_key is None:
+                    for cand_nk, cand_surf in doc_full_by_label[lab]:
+                        if _initialism(cand_surf) == upper_surf:
+                            target_key = (cand_nk, lab)
+                            break
+            else:
+                # 4) Leading standard acronym with modifier (e.g. 'ubnd cấp tỉnh' -> 'ủy ban nhân dân cấp tỉnh')
+                for expanded in _expand_leading_acronym(nk):
+                    if (expanded, lab) in groups and (expanded, lab) != (nk, lab):
+                        target_key = (expanded, lab)
                         break
             if target_key is not None and target_key != (nk, lab):
                 acronym_to_target[(nk, lab)] = target_key
@@ -222,10 +242,10 @@ def build_document_entity_table(
                 match_source = "glossary_exact"
                 doc_gl_hits += 1
                 total_glossary_locked += 1
-            elif lab == "CO_QUAN" and canonical_vi.upper() in STANDARD_VI_ACRONYMS:
-                for p in STANDARD_VI_ACRONYMS[canonical_vi.upper()]:
-                    if (p, lab) in glossary:
-                        gl_entry = glossary[(p, lab)]
+            elif lab == "CO_QUAN" and _expand_leading_acronym(nk):
+                for exp_key in _expand_leading_acronym(nk):
+                    if (exp_key, lab) in glossary:
+                        gl_entry = glossary[(exp_key, lab)]
                         locked_en = gl_entry["en"]
                         gl_freq = int(gl_entry.get("frequency", 0))
                         match_source = "glossary_via_standard_acronym"

@@ -64,6 +64,44 @@ class DocEntityTableTest(unittest.TestCase):
         self.assertEqual(by_vi[("Thông tư số 12/2021/TT-BTC", "VAN_BAN")]["locked_en"], "12/2021/TT-BTC")
         self.assertEqual(summary["acronym_links_merged"], 1)
 
+    def test_expands_leading_acronym_and_matches_yearless_doc_codes(self):
+        with TemporaryDirectory() as tmp:
+            gl_path = Path(tmp) / "glossary.jsonl"
+            gl_path.write_text(
+                json.dumps(
+                    {
+                        "vi": "Ủy ban nhân dân cấp tỉnh",
+                        "en": "Provincial People's Committee",
+                        "label": "CO_QUAN",
+                        "frequency": 31,
+                        "en_kind": "translation",
+                        "preferred": True,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            glossary = self.mod.load_clean_glossary(gl_path)
+
+        preds = [
+            {
+                "segment_id": "DocB:S1",
+                "sample_id": "DocB",
+                "text": "ubnd cấp tỉnh triển khai Chỉ thị 11/CT-TTg và Nghị quyết số 26-NQ/TW.",
+                "entities": [
+                    {"start": 0, "end": 13, "text": "ubnd cấp tỉnh", "label": "CO_QUAN"},
+                    {"start": 25, "end": 42, "text": "Chỉ thị 11/CT-TTg", "label": "VAN_BAN"},
+                    {"start": 46, "end": 68, "text": "Nghị quyết số 26-NQ/TW", "label": "VAN_BAN"},
+                ],
+            }
+        ]
+        table, _ = self.mod.build_document_entity_table(preds, glossary)
+        by_vi = {(r["canonical_vi"], r["label"]): r for r in table}
+        self.assertEqual(by_vi[("ubnd cấp tỉnh", "CO_QUAN")]["locked_en"], "Provincial People's Committee")
+        self.assertEqual(by_vi[("ubnd cấp tỉnh", "CO_QUAN")]["match_source"], "glossary_via_standard_acronym")
+        self.assertEqual(by_vi[("Chỉ thị 11/CT-TTg", "VAN_BAN")]["locked_en"], "11/CT-TTg")
+        self.assertEqual(by_vi[("Nghị quyết số 26-NQ/TW", "VAN_BAN")]["locked_en"], "26-NQ/TW")
+
 
 if __name__ == "__main__":
     unittest.main()
