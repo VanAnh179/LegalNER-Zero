@@ -103,6 +103,43 @@ class EAMTPipelineV2Test(unittest.TestCase):
         self.assertFalse(plan["should_retranslate"])
         self.assertEqual(plan["skip_reason"], "baseline_already_satisfies_all_hints")
 
+    def test_v2_normalizes_old_new_tones_uy_hoa_and_space_before_comma(self) -> None:
+        gl = build_v2_glossary_index(
+            [
+                {"vi": "Ủy ban nhân dân cấp tỉnh", "en": "Provincial People's Committee", "label": "CO_QUAN", "frequency": 31, "preferred": True},
+                {"vi": "Bộ Văn hóa, Thể thao và Du lịch", "en": "Ministry of Culture, Sports and Tourism", "label": "CO_QUAN", "frequency": 12, "preferred": True},
+            ]
+        )
+        doc_mem = DocumentEntityMemory(
+            [
+                {
+                    "doc_id": "DocT",
+                    "canonical_vi": "Bộ Văn hóa, Thể thao và Du lịch",
+                    "label": "CO_QUAN",
+                    "locked_en": "Ministry of Culture, Sports and Tourism",
+                    "match_source": "glossary_exact",
+                    "count": 2,
+                    "variants": ["Bộ Văn hóa, Thể thao và Du lịch"],
+                    "linked_acronyms": [],
+                }
+            ]
+        )
+        src = "Uỷ ban nhân dân cấp tỉnh phối hợp bộ văn hoá , thể thao và du lịch."
+        ents = [
+            {"start": 0, "end": 24, "text": "Uỷ ban nhân dân cấp tỉnh", "label": "CO_QUAN"},
+            {"start": 34, "end": 66, "text": "bộ văn hoá , thể thao và du lịch", "label": "CO_QUAN"},
+        ]
+        hints, _ = filter_entities_for_hints_v2(
+            source_text=src,
+            entities=ents,
+            glossary_v2=gl,
+            doc_id="DocT",
+            doc_memory=doc_mem,
+        )
+        en_set = {h["en"] for h in hints}
+        self.assertIn("Provincial People's Committee", en_set)
+        self.assertIn("Ministry of Culture, Sports and Tourism", en_set)
+
     def test_cong_v2_catches_short_repetition_and_allows_flexible_agency_plural(self) -> None:
         self.assertTrue(has_short_repetition_loop("PP. THE GENERAL DEPUTY GENERAL DEPUTY GENERAL"))
         self.assertFalse(has_short_repetition_loop("The Ministry of Construction reports to the Government."))
@@ -349,6 +386,7 @@ class EAMTPipelineV2Test(unittest.TestCase):
                 [
                     "--kernel", "abcdefgh234/legalner-v2-eamt-t63",
                     "--test120-baseline", str(t120),
+                    "--vlsp-baseline-1403", str(t120),
                     "--vlsp-ner-1403", str(ner),
                     "--glossary-v1", str(gl1),
                     "--glossary-v2", str(gl2),

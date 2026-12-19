@@ -38,11 +38,46 @@ from legalner_zero.hymt2_demo import (
     is_hint_satisfied,
     normalize_doc_code_en,
     normalize_en_match,
-    normalize_vi_key,
     select_hints_for_retranslation,
     strip_leading_title,
     validate_retranslation,
 )
+
+# Full Vietnamese old-vs-new tone placement normalization (covers uỷ->ủy, hoá->hóa, toà->tòa, thuỷ->thủy, etc.)
+_VI_TONE_NORMALIZATIONS_V2: tuple[tuple[str, str], ...] = (
+    ("oà", "òa"),
+    ("oá", "óa"),
+    ("oả", "ỏa"),
+    ("oã", "õa"),
+    ("oạ", "ọa"),
+    ("oè", "òe"),
+    ("oé", "óe"),
+    ("oẻ", "ỏe"),
+    ("oẽ", "õe"),
+    ("oẹ", "ọe"),
+    ("uỳ", "ùy"),
+    ("uý", "úy"),
+    ("uỷ", "ủy"),
+    ("uỹ", "ũy"),
+    ("uỵ", "ụy"),
+)
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:)])")
+_SPACE_AFTER_OPEN_PAREN_RE = re.compile(r"(\()\s+")
+
+
+def normalize_vi_key(text: str) -> str:
+    """Normalize Vietnamese text for v2 glossary & Document Entity Table matching.
+
+    Applies NFC + whitespace collapse + casefold + punctuation spacing cleanup
+    (removing spaces before `, . ; : )` and after `(`) + all 15 old/new tone
+    placement pairs (including `uỷ` -> `ủy` and `hoá` -> `hóa`).
+    """
+    s = re.sub(r"\s+", " ", unicodedata.normalize("NFC", text)).strip().casefold()
+    s = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
+    s = _SPACE_AFTER_OPEN_PAREN_RE.sub(r"\1", s)
+    for old, new in _VI_TONE_NORMALIZATIONS_V2:
+        s = s.replace(old, new)
+    return s
 
 # Exact VLSP HY A1 plain translation prompt (from VLSP s04_prompt.py).
 HY_DEFAULT_TEMPLATE = (

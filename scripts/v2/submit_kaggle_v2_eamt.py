@@ -33,18 +33,26 @@ def build_t63_suites_payload(
     glossary_v1: Path,
     glossary_v2: Path,
     doc_entity_table: Path,
+    vlsp_baseline_1403: Path | None = None,
     include_test120: bool = True,
     domains: list[str] | None = None,
     domain_suite_name: str = "bat_dong_san_5docs",
     domain_configs: list[str] | None = None,
+    allow_generate_domain_baseline: bool = False,
 ) -> dict:
-    """Build compact JSON-serializable suites payload for T63 (and reusable for T64/T65)."""
+    """Build compact JSON-serializable suites payload for T63 (and reusable for T64/T65).
+
+    For VLSP domain suites (e.g. `bat_dong_san_5docs`, `thu_tuc_to_tung_4docs`), requires the
+    official locked A1 MT-0 baseline (`vlsp_baseline_1403`) extracted from VLSP `generation_trace.jsonl`
+    and verifies 100% exact match against `test120_baseline` on all overlapping segments.
+    """
     v2_ner_rows = read_jsonl(vlsp_ner_1403)
     v2_ner_by_id = {str(r["segment_id"]): r for r in v2_ner_rows}
+    t120_rows = read_jsonl(test120_baseline)
+    t120_by_id = {str(r["segment_id"]): r for r in t120_rows}
 
     suites: list[dict] = []
     if include_test120:
-        t120_rows = read_jsonl(test120_baseline)
         t120_ner = [v2_ner_by_id[str(r["segment_id"])] for r in t120_rows if str(r["segment_id"]) in v2_ner_by_id]
         if len(t120_ner) != len(t120_rows):
             raise ValueError(f"M1-full NER coverage mismatch on test120: {len(t120_ner)}/{len(t120_rows)}")
@@ -63,23 +71,49 @@ def build_t63_suites_payload(
         dom_rows = [r for r in v2_ner_rows if str(r.get("domain") or "") in dom_set]
         if not dom_rows:
             raise ValueError(f"No segments found in {vlsp_ner_1403} for domains {domains}")
+
+        base_1403_by_id: dict[str, dict] = {}
+        if vlsp_baseline_1403 is not None and vlsp_baseline_1403.exists():
+            base_1403_by_id = {str(r["segment_id"]): r for r in read_jsonl(vlsp_baseline_1403)}
+        elif not allow_generate_domain_baseline:
+            raise FileNotFoundError(
+                f"Official locked A1 MT-0 baseline missing: {vlsp_baseline_1403}. "
+                "Extract from VLSP generation_trace.jsonl first (or pass --allow-generate-domain-baseline for non-VLSP suites)."
+            )
+
+        dom_segments: list[dict] = []
+        missing_base = 0
+        for r in dom_rows:
+            sid = str(r["segment_id"])
+            seg = {
+                "segment_id": sid,
+                "sample_id": r.get("sample_id") or sid.split(":", 1)[0],
+                "doc_id": r.get("sample_id") or sid.split(":", 1)[0],
+                "domain": r.get("domain", ""),
+                "section_id": r.get("section_id", ""),
+                "heading": r.get("heading", ""),
+                "text": r["text"],
+            }
+            if base_1403_by_id:
+                if sid not in base_1403_by_id or not str(base_1403_by_id[sid].get("hy_mt2_en") or "").strip():
+                    missing_base += 1
+                else:
+                    hy_en = str(base_1403_by_id[sid]["hy_mt2_en"])
+                    if sid in t120_by_id and str(t120_by_id[sid]["hy_mt2_en"]) != hy_en:
+                        raise ValueError(f"Locked A1 MT-0 mismatch vs test120 on {sid}")
+                    seg["hy_mt2_en"] = hy_en
+                    seg["source_run_id"] = base_1403_by_id[sid].get("source_run_id", "")
+            dom_segments.append(seg)
+
+        if base_1403_by_id and missing_base > 0:
+            raise ValueError(f"{missing_base} segment(s) in {domains} missing from {vlsp_baseline_1403}")
+
         suites.append(
             {
                 "name": domain_suite_name,
                 "configs": list(domain_configs or ["MT-2", "MT-3", "MT-4"]),
-                "generate_missing_baseline": True,
-                "segments": [
-                    {
-                        "segment_id": r["segment_id"],
-                        "sample_id": r.get("sample_id") or r["segment_id"].split(":", 1)[0],
-                        "doc_id": r.get("sample_id") or r["segment_id"].split(":", 1)[0],
-                        "domain": r.get("domain", ""),
-                        "section_id": r.get("section_id", ""),
-                        "heading": r.get("heading", ""),
-                        "text": r["text"],
-                    }
-                    for r in dom_rows
-                ],
+                "generate_missing_baseline": not bool(base_1403_by_id),
+                "segments": dom_segments,
                 "v2_ner": dom_rows,
             }
         )
@@ -307,6 +341,17 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("outputs/public_test_120_hymt2_baseline/public_test_120_hymt2_baseline.jsonl"),
     )
     parser.add_argument(
+        "--vlsp-baseline-1403",
+        type=Path,
+        default=Path("outputs/v2/vlsp_public_test_1403_hymt2_baseline/vlsp_public_test_1403_hymt2_baseline.jsonl"),
+        help="Official locked HY-MT2 A1 MT-0 baseline JSONL extracted for all 1,403 VLSP public test segments",
+    )
+    parser.add_argument(
+        "--allow-generate-domain-baseline",
+        action="store_true",
+        help="Allow generating MT-0 on-the-fly for non-VLSP domain suites without a locked trace",
+    )
+    parser.add_argument(
         "--vlsp-ner-1403",
         type=Path,
         default=Path("outputs/v2/t61_vlsp_doc_entity_table/M1-full__vlsp_public_test_1403.jsonl"),
@@ -354,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
 
     payload = build_t63_suites_payload(
         test120_baseline=args.test120_baseline,
+        vlsp_baseline_1403=args.vlsp_baseline_1403,
         vlsp_ner_1403=args.vlsp_ner_1403,
         glossary_v1=args.glossary_v1,
         glossary_v2=args.glossary_v2,
@@ -362,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         domains=list(args.domains) if args.domains else None,
         domain_suite_name=args.domain_suite_name,
         domain_configs=list(args.domain_configs),
+        allow_generate_domain_baseline=args.allow_generate_domain_baseline,
     )
     payload_b64 = _pack_blob(payload)
 
