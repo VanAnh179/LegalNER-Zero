@@ -415,6 +415,66 @@ def build_gliner_training_dataset(
     return records, stats
 
 
+def augment_rows_with_lowercase(
+    rows: list[dict],
+    *,
+    ratio: float = 0.25,
+    seed: int = 20261213,
+) -> tuple[list[dict], dict]:
+    """Append deterministic lowercase copies of `ratio` of rows (0-0-0 pure, exact char-offset preservation)."""
+    if ratio <= 0.0:
+        return list(rows), {"lowercase_ratio": 0.0, "lowercase_added": 0, "skipped_length_change": 0}
+
+    # Filter rows whose `.lower()` preserves exact string length (guards rare Unicode multi-char lowercase expansions).
+    eligible = [i for i, r in enumerate(rows) if len(r.get("text", "").lower()) == len(r.get("text", ""))]
+    # Stratify selection by entity presence so entity-bearing and empty segments keep the same ratio.
+    pos_idx = [i for i in eligible if r_has_ent(rows[i])]
+    neg_idx = [i for i in eligible if not r_has_ent(rows[i])]
+
+    rng = random.Random(seed)
+    n_pos = min(len(pos_idx), int(round(len(pos_idx) * ratio)))
+    n_neg = min(len(neg_idx), int(round(len(neg_idx) * ratio)))
+    chosen = sorted(rng.sample(pos_idx, n_pos) + rng.sample(neg_idx, n_neg))
+
+    augmented = list(rows)
+    added = 0
+    for idx in chosen:
+        src = rows[idx]
+        low_text = src["text"].lower()
+        low_ents = [
+            {**e, "text": low_text[int(e["start"]) : int(e["end"])]}
+            for e in src.get("entities", [])
+        ]
+        low_hns = [
+            {**h, "text": low_text[int(h["start"]) : int(h["end"])]}
+            for h in src.get("hard_negatives", [])
+        ]
+        augmented.append(
+            {
+                **src,
+                "segment_id": f"{src['segment_id']}__lower",
+                "heading": str(src.get("heading", "")).lower(),
+                "text": low_text,
+                "entities": low_ents,
+                "hard_negatives": low_hns,
+                "is_lowercase_aug": True,
+            }
+        )
+        added += 1
+
+    return augmented, {
+        "lowercase_ratio": ratio,
+        "lowercase_added": added,
+        "lowercase_added_positive": n_pos,
+        "lowercase_added_empty": n_neg,
+        "skipped_length_change": len(rows) - len(eligible),
+    }
+
+
+def r_has_ent(row: dict) -> bool:
+    return bool(row.get("entities"))
+
+
 def resolve_batch_span_weights(
     batch_records: list[dict],
     id_to_classes: dict[int, str] | list[dict[int, str]] | None,

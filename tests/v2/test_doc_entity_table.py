@@ -1,0 +1,69 @@
+import importlib.util
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "v2" / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class DocEntityTableTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load("build_doc_entity_table")
+
+    def test_links_acronym_to_full_name_and_locks_single_glossary_translation(self):
+        with TemporaryDirectory() as tmp:
+            gl_path = Path(tmp) / "glossary.jsonl"
+            gl_path.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"vi": "Ủy ban nhân dân", "en": "People's Committee", "label": "CO_QUAN", "frequency": 25, "en_kind": "translation", "preferred": True}),
+                        json.dumps({"vi": "Bộ Tài chính", "en": "Ministry of Finance", "label": "CO_QUAN", "frequency": 40, "en_kind": "translation", "preferred": True}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            glossary = self.mod.load_clean_glossary(gl_path)
+
+        preds = [
+            {
+                "segment_id": "DocA:S1",
+                "sample_id": "DocA",
+                "text": "Ủy ban nhân dân (UBND) phối hợp Bộ Tài chính thực hiện Thông tư số 12/2021/TT-BTC.",
+                "entities": [
+                    {"start": 0, "end": 15, "text": "Ủy ban nhân dân", "label": "CO_QUAN"},
+                    {"start": 17, "end": 21, "text": "UBND", "label": "CO_QUAN"},
+                    {"start": 32, "end": 44, "text": "Bộ Tài chính", "label": "CO_QUAN"},
+                    {"start": 55, "end": 81, "text": "Thông tư số 12/2021/TT-BTC", "label": "VAN_BAN"},
+                ],
+            },
+            {
+                "segment_id": "DocA:S2",
+                "sample_id": "DocA",
+                "text": "UBND báo cáo kết quả.",
+                "entities": [{"start": 0, "end": 4, "text": "UBND", "label": "CO_QUAN"}],
+            },
+        ]
+        table, summary = self.mod.build_document_entity_table(preds, glossary)
+        by_vi = {(r["canonical_vi"], r["label"]): r for r in table}
+        self.assertIn(("Ủy ban nhân dân", "CO_QUAN"), by_vi)
+        ubnd_row = by_vi[("Ủy ban nhân dân", "CO_QUAN")]
+        self.assertEqual(ubnd_row["count"], 3)
+        self.assertEqual(ubnd_row["linked_acronyms"], ["UBND"])
+        self.assertEqual(ubnd_row["locked_en"], "People's Committee")
+        self.assertEqual(ubnd_row["match_source"], "glossary_exact")
+        self.assertEqual(by_vi[("Thông tư số 12/2021/TT-BTC", "VAN_BAN")]["locked_en"], "12/2021/TT-BTC")
+        self.assertEqual(summary["acronym_links_merged"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
