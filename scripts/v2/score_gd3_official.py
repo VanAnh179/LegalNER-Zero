@@ -7,7 +7,8 @@ Suites and settings (hypotheses are read, never regenerated):
   pap_ner_mt_200   MT-0, MT-2..MT-4 on the 200 PAP_NER sentences (T64; MT-0 generated with the HY default prompt)
 
 Metrics per suite and setting:
-  M-ETA            on the bilingual-label entities that carry en_refs (T57: both, vi2en, relinked, known_pair)
+  M-ETA            on the bilingual-label entities that carry en_refs (T57: both, vi2en, relinked, known_pair);
+                   m_eta over all such entities (primary), m_eta_units over the clean reference units only
   EPR code / name  on the gold entities (test120 gold, PAP gold) and on the M1 entities the pipeline was given
                    (T63 convention); names by locate-and-verify (glossary shortcut + M1 locator + LaBSE, T50),
                    glossary-only kept alongside for comparison with T63; acronym rule (T57) on
@@ -15,10 +16,10 @@ Metrics per suite and setting:
   COMET            Unbabel/wmt22-comet-da on clean reference units (VLSP only: segments exactly covered by
                    human-aligned beads, T57 build_vlsp_eamt_refs.py)
   SacreBLEU, chrF++ corpus scores on the same units
-  EA-MT score      harmonic mean of M-ETA and COMET
+  EA-MT score      harmonic mean of M-ETA and COMET, both on the clean reference units
   COMET-QE         Unbabel/wmt22-cometkiwi-da, or the LaBSE cosine fallback when that model is gated (PAP)
-Paired bootstrap, 2000 resamples (seed 20261215): units for M-ETA / COMET / BLEU / chrF++ / EA-MT, segments for
-EPR and QE. p = share of resamples where B is not better than A.
+Paired bootstrap, 2000 resamples (seed 20261215): units for M-ETA(units) / COMET / BLEU / chrF++ / EA-MT, segments for
+M-ETA, EPR and QE. p = share of resamples where B is not better than A.
 
 GPU work (COMET, QE, the name locator) runs once on Kaggle (submit_kaggle_gd3_gpu.py) from the plan written by
 `plan`; `score` reads those caches, so the official numbers can be recomputed on CPU.
@@ -343,10 +344,12 @@ def score(args: argparse.Namespace) -> int:
     inp.check(want_l <= set(located), f"locator cache covers {len(want_l & set(located))}/{len(want_l)} planned asks")
     qe_kind = status.get("qe_kind")
     bleu, chrf = BLEU(), CHRF(word_order=2)
+    for metric in (bleu, chrf):  # one reference per unit; sets the signature's nrefs
+        metric.corpus_score(["a"], [["a"]])
 
     result = {"task": "T65", "bootstrap": {"n_resamples": N_BOOT, "seed": SEED, "confidence": 0.95,
-                                           "method": "percentile; units for M-ETA/COMET/BLEU/chrF++/EA-MT, "
-                                                     "segments for EPR/QE"},
+                                           "method": "percentile; units for M-ETA(units)/COMET/BLEU/chrF++/EA-MT, "
+                                                     "segments for M-ETA/EPR/QE"},
               "models": {"comet": status.get("ref_model"), "qe": qe_kind, "qe_errors": status.get("errors", []),
                          "name_locator": "M1-full (locked zip) + LaBSE, threshold "
                                          f"{plan_payload['ner_threshold']}", "gpu": status.get("gpu"),
@@ -411,6 +414,8 @@ def score(args: argparse.Namespace) -> int:
             if suite["beads"]:
                 recs = records_for(suite, cfg, suite["beads"])
                 res["m_eta"] = m_eta(recs)
+                per = [m_eta([r]) for r in recs]
+                arr["m_eta"] = (np.array([p["correct"] for p in per], float), np.array([p["evaluated"] for p in per], float))
             # QE
             if suite["qe"]:
                 qs = np.array([comet[key(suite["src"][s], suite["configs"][cfg][s], "")]["qe"]
@@ -436,10 +441,10 @@ def score(args: argparse.Namespace) -> int:
                 res["comet"] = {"model": status.get("ref_model"), "score": float(cs.mean()), "units": len(units)}
                 res["bleu"] = float(bleu._compute_score_from_stats(list(b_stats.sum(0))).score)
                 res["chrf++"] = float(chrf._compute_score_from_stats(list(c_stats.sum(0))).score)
-                m_units = hit.sum() / tot.sum() if tot.sum() else None
-                if res.get("m_eta") and m_units is not None and abs(m_units - res["m_eta"]["score"]) > 1e-12:
-                    inp.errors.append(f"{name} {cfg}: M-ETA over units {m_units} != over segments {res['m_eta']['score']}")
-                res["ea_mt_score"] = harmonic_mean(res.get("m_eta", {}).get("score"), res["comet"]["score"])
+                res["m_eta_units"] = {"score": hit.sum() / tot.sum() if tot.sum() else None,
+                                      "correct": int(hit.sum()), "evaluated": int(tot.sum())}
+                # EA-MT on the same clean units as COMET
+                res["ea_mt_score"] = harmonic_mean(res["m_eta_units"]["score"], res["comet"]["score"])
                 arr.update({"comet": (cs, np.ones(len(cs))), "m_eta_units": (hit, tot), "bleu_stats": b_stats,
                             "chrf_stats": c_stats})
             arrays[cfg] = arr
@@ -468,14 +473,16 @@ def score(args: argparse.Namespace) -> int:
             boot = unit_boot if metric in ("comet", "m_eta_units") else seg_boot
             return ratio(boot.sums(num), boot.sums(den))
 
-        metrics = ["m_eta_units", "comet", "bleu", "chrf++", "ea_mt", "qe"] + [
+        metrics = ["m_eta", "m_eta_units", "comet", "bleu", "chrf++", "ea_mt", "qe"] + [
             f"epr_{k}_{s}" for s in suite["entity_sets"] for k in ("code", "name")]
         cache = {(c, m): resampled(c, m) for c in suite["configs"] for m in metrics}
 
         def point(cfg: str, metric: str):
             r = sres["configs"][cfg]
-            if metric == "m_eta_units":
+            if metric == "m_eta":
                 return r.get("m_eta", {}).get("score")
+            if metric == "m_eta_units":
+                return r.get("m_eta_units", {}).get("score")
             if metric == "comet":
                 return r.get("comet", {}).get("score")
             if metric in ("bleu", "chrf++"):
