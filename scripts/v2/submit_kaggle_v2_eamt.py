@@ -211,8 +211,8 @@ def main() -> None:
     log("Runtime ready: " + json.dumps(STATUS["environment"]))
     save_status()
 
-    # Unpack embedded code & inputs
-    stage = WORK / "stage"
+    # Unpack embedded code & inputs into /tmp so /kaggle/working stays clean
+    stage = Path("/tmp/stage_eamt")
     for rel, src in {sources!r}.items():
         dest = stage / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -344,9 +344,9 @@ def main(argv: list[str] | None = None) -> int:
     code_ref = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=root, text=True).strip()
 
     sources = {
-        "legalner_zero/__init__.py": (root / "src/legalner_zero/__init__.py").read_text(encoding="utf-8"),
+        "legalner_zero/__init__.py": "",
         "legalner_zero/hymt2_demo.py": (root / "src/legalner_zero/hymt2_demo.py").read_text(encoding="utf-8"),
-        "legalner_zero/v2/__init__.py": (root / "src/legalner_zero/v2/__init__.py").read_text(encoding="utf-8"),
+        "legalner_zero/v2/__init__.py": "",
         "legalner_zero/v2/locked_eval.py": (root / "src/legalner_zero/v2/locked_eval.py").read_text(encoding="utf-8"),
         "legalner_zero/v2/eamt_pipeline.py": (root / "src/legalner_zero/v2/eamt_pipeline.py").read_text(encoding="utf-8"),
         "run_eamt_v2.py": (root / "scripts/v2/run_eamt_v2.py").read_text(encoding="utf-8"),
