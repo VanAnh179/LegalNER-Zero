@@ -93,6 +93,71 @@ def bootstrap_gliner_venv() -> Path:
     return venv_py
 
 
+OTTER_BENCH = r"""
+import json, statistics, sys
+from pathlib import Path
+from time import perf_counter
+import torch
+from huggingface_hub import snapshot_download
+from transformers import AutoModel
+
+sys.path.insert(0, sys.argv[1])
+from legalner_zero.v2.locked_eval import read_jsonl
+from legalner_zero.v2.selective_context import build_context_input
+
+assert torch.cuda.is_available(), "CUDA GPU required on CUDA_VISIBLE_DEVICES=0"
+_init = torch.empty(1, device="cuda:0")
+del _init
+torch.cuda.synchronize()
+
+test_path = Path(sys.argv[2])
+out_path = Path(sys.argv[3])
+ner_ab = json.loads(sys.argv[4])
+rows = read_jsonl(test_path)
+
+torch.cuda.empty_cache()
+torch.cuda.reset_peak_memory_stats(0)
+t_load = perf_counter()
+snap = snapshot_download(ner_ab["checkpoint"], revision=ner_ab["revision"], allow_patterns=["*.json", "*.py", "*.safetensors"])
+otter = AutoModel.from_pretrained(snap, trust_remote_code=True).to("cuda:0").eval()
+load_s = round(perf_counter() - t_load, 3)
+otter_labels = list(ner_ab["labels"])
+otter_inputs = [
+    build_context_input(
+        r["text"],
+        r.get("heading") or "",
+        r.get("before") or "",
+        r.get("after") or "",
+        mode="full_b",
+    )[0]
+    for r in rows
+]
+otter.predict(otter_inputs[:8], labels=otter_labels, threshold=float(ner_ab["threshold"]), batch_size=4)
+torch.cuda.synchronize()
+runs_s = []
+for _ in range(3):
+    torch.cuda.synchronize()
+    t0 = perf_counter()
+    otter.predict(otter_inputs, labels=otter_labels, threshold=float(ner_ab["threshold"]), batch_size=4)
+    torch.cuda.synchronize()
+    runs_s.append(round(perf_counter() - t0, 4))
+ms_runs = [round(1000.0 * s / len(rows), 2) for s in runs_s]
+rec = {{
+    "rows": len(rows),
+    "gpu_name": torch.cuda.get_device_name(0),
+    "gpus_used": 1,
+    "load_seconds": load_s,
+    "runs_seconds": runs_s,
+    "runs_ms_per_row": ms_runs,
+    "mean_ms_per_row": round(statistics.mean(ms_runs), 2),
+    "std_ms_per_row": round(statistics.stdev(ms_runs), 2),
+    "peak_vram_gb": round(torch.cuda.max_memory_allocated(0) / (1024**3), 3),
+}}
+out_path.write_text(json.dumps({{"v1_otter_B": rec}}, ensure_ascii=False, indent=2), encoding="utf-8")
+print(f"[v1_otter_B] {{rec['mean_ms_per_row']}} +/- {{rec['std_ms_per_row']}} ms/row (peak {{rec['peak_vram_gb']}} GB)", flush=True)
+"""
+
+
 GLINER_BENCH = r"""
 import json, statistics, sys
 from pathlib import Path
@@ -104,6 +169,11 @@ sys.path.insert(0, sys.argv[1])
 from legalner_zero.v2.gliner_training import get_label_maps
 from legalner_zero.v2.locked_eval import read_jsonl
 from train_gliner_v2 import _predict_row_with_context
+
+assert torch.cuda.is_available(), "CUDA GPU required on CUDA_VISIBLE_DEVICES=0"
+_init = torch.empty(1, device="cuda:0")
+del _init
+torch.cuda.synchronize()
 
 test_path = Path(sys.argv[2])
 out_path = Path(sys.argv[3])
@@ -153,69 +223,34 @@ for name, spec in specs.items():
     }}
     del model
     torch.cuda.empty_cache()
-    print(f"[GLiNER {{name}}] {{results[name]['mean_ms_per_row']}} +/- {{results[name]['std_ms_per_row']}} ms/row", flush=True)
+    print(f"[GLiNER {{name}}] {{results[name]['mean_ms_per_row']}} +/- {{results[name]['std_ms_per_row']}} ms/row (peak {{results[name]['peak_vram_gb']}} GB)", flush=True)
 
 out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 """
 
-OTTER_AND_QWEN_BENCH = r"""
+QWEN_BENCH = r"""
 import json, statistics, sys
 from pathlib import Path
 from time import perf_counter
 import torch
-from huggingface_hub import snapshot_download
 from peft import PeftModel
-from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
 sys.path.insert(0, sys.argv[1])
 from legalner_zero.v2.gollie_training import build_gollie_messages_for_context
 from legalner_zero.v2.locked_eval import read_jsonl
-from legalner_zero.v2.selective_context import build_context_input
 from run_t58_diagnostics import LONG_DOC_CUE_RE
+
+assert torch.cuda.is_available(), "CUDA GPU required on CUDA_VISIBLE_DEVICES=0"
+_init = torch.empty(1, device="cuda:0")
+del _init
+torch.cuda.synchronize()
 
 test_path = Path(sys.argv[2])
 adapter_dir = Path(sys.argv[3])
 out_path = Path(sys.argv[4])
-ner_ab = json.loads(sys.argv[5])
 rows = read_jsonl(test_path)
 results = {{}}
-
-# 1. v1 Otter B (whoisjones/otter-cross-mmbert, mode B context, batch_size=4)
-torch.cuda.empty_cache()
-torch.cuda.reset_peak_memory_stats(0)
-t_load = perf_counter()
-snap = snapshot_download(ner_ab["checkpoint"], revision=ner_ab["revision"], allow_patterns=["*.json", "*.py", "*.safetensors"])
-otter = AutoModel.from_pretrained(snap, trust_remote_code=True).to("cuda:0").eval()
-load_s = round(perf_counter() - t_load, 3)
-otter_labels = list(ner_ab["labels"])
-otter_inputs = [
-    build_context_input(r["text"], r.get("heading", ""), r.get("before", ""), r.get("after", ""), mode="full_b")[0]
-    for r in rows
-]
-otter.predict(otter_inputs[:8], labels=otter_labels, threshold=float(ner_ab["threshold"]), batch_size=4)
-torch.cuda.synchronize()
-runs_s = []
-for _ in range(3):
-    torch.cuda.synchronize()
-    t0 = perf_counter()
-    otter.predict(otter_inputs, labels=otter_labels, threshold=float(ner_ab["threshold"]), batch_size=4)
-    torch.cuda.synchronize()
-    runs_s.append(round(perf_counter() - t0, 4))
-ms_runs = [round(1000.0 * s / len(rows), 2) for s in runs_s]
-results["v1_otter_B"] = {{
-    "rows": len(rows),
-    "gpu_name": torch.cuda.get_device_name(0),
-    "gpus_used": 1,
-    "load_seconds": load_s,
-    "runs_seconds": runs_s,
-    "runs_ms_per_row": ms_runs,
-    "mean_ms_per_row": round(statistics.mean(ms_runs), 2),
-    "std_ms_per_row": round(statistics.stdev(ms_runs), 2),
-    "peak_vram_gb": round(torch.cuda.max_memory_allocated(0) / (1024**3), 3),
-}}
-del otter
-torch.cuda.empty_cache()
-print(f"[v1_otter_B] {{results['v1_otter_B']['mean_ms_per_row']}} +/- {{results['v1_otter_B']['std_ms_per_row']}} ms/row", flush=True)
 
 def bench_qwen(name, base_model, ad_dir, target_rows, batch_size=8):
     torch.cuda.empty_cache()
@@ -284,13 +319,12 @@ def bench_qwen(name, base_model, ad_dir, target_rows, batch_size=8):
     print(f"[{{name}}] {{rec['mean_ms_per_row']}} +/- {{rec['std_ms_per_row']}} ms/row (peak {{rec['peak_vram_gb']}} GB)", flush=True)
     return rec
 
-# 2. M2 full (all 120) and M2 cued-only subset (for exact M3-surgical measurement on the same T4!)
 results["M2"] = bench_qwen("M2", "Qwen/Qwen2.5-3B-Instruct", adapter_dir, rows, batch_size=8)
+out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 cued_rows = [r for r in rows if LONG_DOC_CUE_RE.search(r["text"])]
 results["M2_cued_only_for_M3_surgical"] = bench_qwen("M2_cued_only", "Qwen/Qwen2.5-3B-Instruct", adapter_dir, cued_rows, batch_size=8)
-# 3. B2 (14B 0-shot on single T4 cuda:0, batch_size=4 to stay well below 15 GB!)
+out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 results["B2"] = bench_qwen("B2", "Qwen/Qwen2.5-14B-Instruct", None, rows, batch_size=4)
-
 out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 """
 
@@ -302,17 +336,13 @@ def main() -> None:
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
-    subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "transformers>=4.46.0,<5", "accelerate>=0.34.0", "bitsandbytes>=0.45.0", "peft>=0.13.0"],
-        check=True, timeout=600,
-    )
-    venv_py = bootstrap_gliner_venv()
-    log("Both Qwen/Otter system env and isolated GLiNER venv ready on CUDA_VISIBLE_DEVICES=0")
-
     test_path = find_input("tier_a_test120.jsonl")
     m1_dir = unpack_zip("gliner_v2_full_best.zip", Path("/tmp/m1_full"))
-    m2_adapter = find_input("adapter_model.safetensors").parent
+    adapter_hits = sorted(glob.glob("/kaggle/input/**/adapter_model.safetensors", recursive=True))
+    assert adapter_hits, "Missing adapter_model.safetensors under /kaggle/input"
+    best_hits = [p for p in adapter_hits if "best_adapter" in p]
+    m2_adapter = Path(best_hits[0] if best_hits else adapter_hits[0]).parent
+    log(f"Using M2 adapter: {{m2_adapter}}")
 
     gliner_specs = {{
         "B1": dict(LOCK["systems"]["B1"]["model"]),
@@ -335,22 +365,46 @@ def main() -> None:
         (root / "train_gliner_v2.py").write_text({train_gliner_source!r}, encoding="utf-8")
         (root / "run_t58_diagnostics.py").write_text({diag_source!r}, encoding="utf-8")
 
+        o_script = root / "bench_otter.py"
+        o_script.write_text(OTTER_BENCH, encoding="utf-8")
         g_script = root / "bench_gliner.py"
         g_script.write_text(GLINER_BENCH, encoding="utf-8")
-        q_script = root / "bench_otter_qwen.py"
-        q_script.write_text(OTTER_AND_QWEN_BENCH, encoding="utf-8")
+        q_script = root / "bench_qwen.py"
+        q_script.write_text(QWEN_BENCH, encoding="utf-8")
 
+        o_out = OUT_DIR / "_otter_latency.json"
         g_out = OUT_DIR / "_gliner_latency.json"
-        q_out = OUT_DIR / "_otter_qwen_latency.json"
+        q_out = OUT_DIR / "_qwen_latency.json"
         env = dict(os.environ)
         env["PYTHONPATH"] = directory
         env["CUDA_VISIBLE_DEVICES"] = "0"
 
-        subprocess.run([str(venv_py), str(g_script), directory, str(test_path), str(g_out), json.dumps(gliner_specs)], check=True, env=env)
-        subprocess.run([sys.executable, str(q_script), directory, str(test_path), str(m2_adapter), str(q_out), json.dumps(NER_AB)], check=True, env=env)
+        # Phase 1: v1 Otter B on Kaggle native transformers 5.x (before any downgrade!)
+        STATUS["state"] = "benchmarking_otter"
+        save_status()
+        subprocess.run([sys.executable, str(o_script), directory, str(test_path), str(o_out), json.dumps(NER_AB)], check=True, env=env)
+        o_res = json.loads(o_out.read_text(encoding="utf-8"))
+        log("Phase 1 (v1_otter_B) done")
 
+        # Phase 2: GLiNER (B1, M1-full, M1-case-aug) in isolated protobuf>=7 venv on native transformers 5.x
+        STATUS["state"] = "benchmarking_gliner"
+        save_status()
+        venv_py = bootstrap_gliner_venv()
+        subprocess.run([str(venv_py), str(g_script), directory, str(test_path), str(g_out), json.dumps(gliner_specs)], check=True, env=env)
         g_res = json.loads(g_out.read_text(encoding="utf-8"))
+        log("Phase 2 (GLiNER B1/M1-full/M1-case-aug) done")
+
+        # Phase 3: Qwen 4-bit (M2, M2_cued_only, B2) after installing transformers<5 + bitsandbytes + peft
+        STATUS["state"] = "benchmarking_qwen"
+        save_status()
+        subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "transformers>=4.46.0,<5", "accelerate>=0.34.0", "bitsandbytes>=0.45.0", "peft>=0.13.0"],
+            check=True, timeout=600,
+        )
+        subprocess.run([sys.executable, str(q_script), directory, str(test_path), str(m2_adapter), str(q_out)], check=True, env=env)
         q_res = json.loads(q_out.read_text(encoding="utf-8"))
+        log("Phase 3 (Qwen M2/M2_cued/B2) done")
 
         # Combine M1-full + M2_cued_only into exact 3-run M3-surgical timing!
         m1_runs = g_res["M1-full"]["runs_seconds"]
@@ -377,7 +431,7 @@ def main() -> None:
             "timed_runs": 3,
             "hardware": {{"cuda_visible_devices": "0", "gpu_name": g_res["M1-full"]["gpu_name"]}},
             "systems": {{
-                "v1_otter_B": q_res["v1_otter_B"],
+                "v1_otter_B": o_res["v1_otter_B"],
                 "B1": g_res["B1"],
                 "M1-full": g_res["M1-full"],
                 **({{"M1-case-aug": g_res["M1-case-aug"]}} if "M1-case-aug" in g_res else {{}}),
@@ -387,6 +441,7 @@ def main() -> None:
             }},
         }}
         (OUT_DIR / "ner_latency_3runs.json").write_text(json.dumps(final, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+        o_out.unlink()
         g_out.unlink()
         q_out.unlink()
 
