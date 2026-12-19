@@ -38,7 +38,13 @@
       "fallback_rule_official_mt_system": {
         "official_system": "MT-2 (v2 Greedy + Post-edit Gate)",
         "rationale": "MT-4 ties MT-3 on EPR names (120/267 on PAP, 373/410 on VLSP 9 docs; 197/200 PAP identical), MT-3 does not beat MT-2 significantly (+0.004, p=0.390, 1 entity), and T66 audit found 0 severe non-entity errors for MT-2 vs 3 for MT-3 and 2 for MT-4.",
-        "full_5_milestone_evidence_retained": ["MT-0", "MT-1", "MT-2", "MT-3", "MT-4"]
+        "full_5_milestone_evidence_retained": [
+          "MT-0",
+          "MT-1",
+          "MT-2",
+          "MT-3",
+          "MT-4"
+        ]
       },
       "fallback_rule_quality_metrics": {
         "vlsp_reference_metric": "Unbabel/wmt22-comet-da (on 155 clean units; 23 touching test120)",
@@ -69,7 +75,7 @@
     "outputs/v2/t60_m3_e2e_kaggle/t60_latency/m3_surgical_e2e_3runs.json": "3ffe043fd665d88454e5fa547609bd351bbfdcf5354e4884f41c39b3aad0ab7d",
     "outputs/v2/t65_gd3_official/gd3_official_scores.json": "dc2d6c3394d3b6f7ed5559d0a5f9054448a318cae4c3681746442cdb7fbc38e3",
     "outputs/v2/t65_gd3_official/m1_case_aug_scores.json": "9d9e5280edd6f59ad8e7c7b07958f3fda80ee208713ad50b14ea7fa6d68ff246",
-    "outputs/v2/t66_gd3_review/demo20_v1_vs_v2.jsonl": "56c2dd07ddf8e715c760e6bf5e02d91e2901fc64e9437fdf081866",
+    "outputs/v2/t66_gd3_review/demo20_v1_vs_v2.jsonl": "56c2dd07ddf8e715c760e6bf5e02d91e2901fc64e943f87d3c0e437fdf081866",
     "outputs/v2/t66_gd3_review/pap20_mt0_vs_mt4.jsonl": "d15c94922de67b1e4d5811057a044b6bdfdb894ea3f2082f7992f47f26e95e0a",
     "outputs/v2/t66_gd3_review/pap_changed_25_graded.jsonl": "5410834b93be5a328f0ca0880d6df3e730e7b6b228bd3355431a9dffde3d693a"
   }
