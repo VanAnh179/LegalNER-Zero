@@ -396,6 +396,48 @@ class EAMTPipelineV2Test(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
 
+    def test_t64_pap_suite_generates_mt0_and_merges_doc_tables(self) -> None:
+        sub = _load_script("submit_kaggle_v2_eamt")
+        with TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            t120, ner, pap, gl1, gl2, tbl, ptbl = (tdir / f"{n}.jsonl" for n in ("t120", "ner", "pap", "gl1", "gl2", "tbl", "ptbl"))
+            seg = {"segment_id": "Thu_tuc_to_tung/46:SEG_0", "sample_id": "Thu_tuc_to_tung/46", "domain": "Thu_tuc_to_tung", "text": "Tòa án nhân dân tối cao."}
+            t120.write_text(json.dumps({**seg, "hy_mt2_en": "Supreme People's Court."}, ensure_ascii=False) + "\n", encoding="utf-8")
+            ner.write_text(json.dumps({**seg, "entities": []}, ensure_ascii=False) + "\n", encoding="utf-8")
+            pap.write_text(
+                json.dumps({"segment_id": "PAP_NER/proc_0050:SEG_1", "text": "Nộp hồ sơ tại sở y tế .", "entities": [{"start": 14, "end": 21, "text": "sở y tế", "label": "CO_QUAN"}]}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            gl1.write_text(json.dumps({"vi": "Sở Y tế", "en": "Department of Health"}) + "\n", encoding="utf-8")
+            gl2.write_text(json.dumps({"vi": "Sở Y tế", "en": "Department of Health", "label": "CO_QUAN", "preferred": True}) + "\n", encoding="utf-8")
+            row = {"canonical_vi": "x", "label": "CO_QUAN", "locked_en": "", "match_source": "unmatched", "count": 1, "variants": ["x"], "linked_acronyms": []}
+            tbl.write_text(json.dumps({**row, "doc_id": "Thu_tuc_to_tung/46"}) + "\n", encoding="utf-8")
+            ptbl.write_text(json.dumps({**row, "doc_id": "PAP_NER/proc_0050"}) + "\n", encoding="utf-8")
+
+            payload = sub.build_t63_suites_payload(
+                test120_baseline=t120, vlsp_baseline_1403=t120, vlsp_ner_1403=ner, glossary_v1=gl1, glossary_v2=gl2,
+                doc_entity_table=tbl, include_test120=False, domains=["Thu_tuc_to_tung"],
+                domain_suite_name="thu_tuc_to_tung_4docs", pap_ner=pap, pap_doc_entity_table=ptbl,
+            )
+            names = [s["name"] for s in payload["suites"]]
+            self.assertEqual(names, ["thu_tuc_to_tung_4docs", "pap_ner_mt_200"])
+            vlsp, pap_suite = payload["suites"]
+            self.assertFalse(vlsp["generate_missing_baseline"])
+            self.assertEqual(vlsp["segments"][0]["hy_mt2_en"], "Supreme People's Court.")
+            self.assertTrue(pap_suite["generate_missing_baseline"])
+            self.assertEqual(pap_suite["configs"], ["MT-2", "MT-3", "MT-4"])
+            self.assertEqual(pap_suite["segments"][0]["doc_id"], "PAP_NER/proc_0050")
+            self.assertNotIn("hy_mt2_en", pap_suite["segments"][0])
+            docs = {json.loads(l)["doc_id"] for l in payload["doc_entity_table_jsonl"].splitlines() if l.strip()}
+            self.assertEqual(docs, {"Thu_tuc_to_tung/46", "PAP_NER/proc_0050"})
+
+            ptbl.write_text(json.dumps({**row, "doc_id": "Thu_tuc_to_tung/46"}) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                sub.build_t63_suites_payload(
+                    test120_baseline=t120, vlsp_baseline_1403=t120, vlsp_ner_1403=ner, glossary_v1=gl1, glossary_v2=gl2,
+                    doc_entity_table=tbl, include_test120=False, domains=["Thu_tuc_to_tung"], pap_ner=pap, pap_doc_entity_table=ptbl,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

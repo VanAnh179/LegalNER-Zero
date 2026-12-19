@@ -39,6 +39,10 @@ def build_t63_suites_payload(
     domain_suite_name: str = "bat_dong_san_5docs",
     domain_configs: list[str] | None = None,
     allow_generate_domain_baseline: bool = False,
+    pap_ner: Path | None = None,
+    pap_doc_entity_table: Path | None = None,
+    pap_suite_name: str = "pap_ner_mt_200",
+    pap_configs: list[str] | None = None,
 ) -> dict:
     """Build compact JSON-serializable suites payload for T63 (and reusable for T64/T65).
 
@@ -118,12 +122,77 @@ def build_t63_suites_payload(
             }
         )
 
+    doc_table_text = doc_entity_table.read_text(encoding="utf-8-sig")
+    if pap_ner is not None:
+        pap_suite, pap_table_text = build_pap_suite(
+            pap_ner=pap_ner,
+            pap_doc_entity_table=pap_doc_entity_table,
+            suite_name=pap_suite_name,
+            configs=list(pap_configs or ["MT-2", "MT-3", "MT-4"]),
+            vlsp_doc_ids={json.loads(line)["doc_id"] for line in doc_table_text.splitlines() if line.strip()},
+        )
+        suites.append(pap_suite)
+        doc_table_text = doc_table_text.rstrip("\n") + "\n" + pap_table_text.lstrip("\n")
+
     return {
         "glossary_v1_jsonl": glossary_v1.read_text(encoding="utf-8-sig"),
         "glossary_v2_jsonl": glossary_v2.read_text(encoding="utf-8-sig"),
-        "doc_entity_table_jsonl": doc_entity_table.read_text(encoding="utf-8-sig"),
+        "doc_entity_table_jsonl": doc_table_text,
         "suites": suites,
     }
+
+
+def build_pap_suite(
+    *,
+    pap_ner: Path,
+    pap_doc_entity_table: Path | None,
+    suite_name: str,
+    configs: list[str],
+    vlsp_doc_ids: set[str],
+) -> tuple[dict, str]:
+    """Build the pap_ner_mt_200 suite (T64): one document per administrative procedure.
+
+    PAP_NER has no locked HY-MT2 trace, so MT-0 is generated on the Kaggle GPU with the
+    same frozen A1 weights and the VLSP A1 plain prompt (`generate_missing_baseline`).
+    The PAP Document Entity Table (T61) is appended to the VLSP table; doc ids must not clash.
+    """
+    rows = read_jsonl(pap_ner)
+    if not rows:
+        raise ValueError(f"No rows in {pap_ner}")
+    segments: list[dict] = []
+    for r in rows:
+        sid = str(r["segment_id"])
+        if ":" not in sid:
+            raise ValueError(f"PAP segment_id without procedure prefix: {sid}")
+        doc_id = sid.split(":", 1)[0]
+        segments.append(
+            {
+                "segment_id": sid,
+                "sample_id": doc_id,
+                "doc_id": doc_id,
+                "domain": "PAP_NER",
+                "section_id": "",
+                "heading": "",
+                "text": r["text"],
+            }
+        )
+    if len({s["segment_id"] for s in segments}) != len(segments):
+        raise ValueError(f"Duplicate segment_id in {pap_ner}")
+    table_text = ""
+    if pap_doc_entity_table is not None:
+        table_text = pap_doc_entity_table.read_text(encoding="utf-8-sig")
+        pap_doc_ids = {json.loads(line)["doc_id"] for line in table_text.splitlines() if line.strip()}
+        clash = pap_doc_ids & vlsp_doc_ids
+        if clash:
+            raise ValueError(f"PAP and VLSP doc entity tables share doc ids: {sorted(clash)[:5]}")
+    suite = {
+        "name": suite_name,
+        "configs": configs,
+        "generate_missing_baseline": True,
+        "segments": segments,
+        "v2_ner": [{"segment_id": str(r["segment_id"]), "entities": r.get("entities") or []} for r in rows],
+    }
+    return suite, table_text
 
 
 def render_kaggle_eamt_script(
@@ -371,6 +440,15 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("outputs/v2/t61_vlsp_doc_entity_table/vlsp_9docs_doc_entity_table.jsonl"),
     )
+    parser.add_argument(
+        "--pap-ner",
+        type=Path,
+        default=None,
+        help="T64: NER predictions on pap_ner_mt_200 (T61 handover). Adds a PAP suite whose MT-0 is generated on GPU",
+    )
+    parser.add_argument("--pap-doc-entity-table", type=Path, default=None, help="T61 PAP Document Entity Table")
+    parser.add_argument("--pap-suite-name", default="pap_ner_mt_200")
+    parser.add_argument("--pap-configs", nargs="+", default=["MT-2", "MT-3", "MT-4"])
     parser.add_argument("--no-test120", action="store_true")
     parser.add_argument("--domains", nargs="*", default=["Bat_dong_san"])
     parser.add_argument("--domain-suite-name", default="bat_dong_san_5docs")
@@ -409,6 +487,10 @@ def main(argv: list[str] | None = None) -> int:
         domain_suite_name=args.domain_suite_name,
         domain_configs=list(args.domain_configs),
         allow_generate_domain_baseline=args.allow_generate_domain_baseline,
+        pap_ner=args.pap_ner,
+        pap_doc_entity_table=args.pap_doc_entity_table,
+        pap_suite_name=args.pap_suite_name,
+        pap_configs=list(args.pap_configs),
     )
     payload_b64 = _pack_blob(payload)
 
