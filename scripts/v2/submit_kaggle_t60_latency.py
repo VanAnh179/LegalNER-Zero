@@ -361,6 +361,13 @@ labels = list(label_to_text.values())
 th = {{"CO_QUAN": 0.60, "VAN_BAN": 0.45}}
 
 # Load BOTH M1-full AND M2 simultaneously resident in GPU VRAM (true deployment footprint)
+tok_cfg_path = m1_dir / "tokenizer_config.json"
+if tok_cfg_path.exists():
+    tc = json.loads(tok_cfg_path.read_text(encoding="utf-8"))
+    if isinstance(tc.get("extra_special_tokens"), list):
+        tc.pop("extra_special_tokens")
+        tok_cfg_path.write_text(json.dumps(tc, ensure_ascii=False, indent=2), encoding="utf-8")
+
 t_load = perf_counter()
 m1_model = GLiNER.from_pretrained(str(m1_dir)).to(device).eval()
 torch.cuda.synchronize()
