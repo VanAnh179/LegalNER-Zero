@@ -66,6 +66,37 @@ class MatchingTest(unittest.TestCase):
         self.assertEqual(len(MEMORY), 1)
 
 
+class AcronymRuleTest(unittest.TestCase):
+    ROWS = [
+        {"vi": "Ủy ban nhân dân cấp tỉnh", "en": "provincial People's Committee", "label": CQ, "preferred": True},
+        {"vi": "Tòa án nhân dân tối cao", "en": "Supreme People's Court", "label": CQ, "preferred": True},
+        {"vi": "Tòa án nhân dân", "en": "People's Court", "label": CQ, "preferred": True},
+    ]
+
+    def test_rule_is_off_by_default_so_earlier_scores_do_not_move(self):
+        mem = TermMemory.from_rows(self.ROWS)
+        self.assertEqual(mem.translations("UBND cấp tỉnh", CQ), [])
+        self.assertEqual(mem.translations("VCCI", CQ), [])
+
+    def test_leading_vi_acronyms_expand_and_untranslated_acronyms_are_not_preserved(self):
+        mem = TermMemory.from_rows(self.ROWS, acronym_rule=True)
+        self.assertEqual(mem.translations("UBND cấp tỉnh", CQ), ["provincial People's Committee"])
+        self.assertEqual(mem.translations("TANDTC", CQ), ["Supreme People's Court"])
+        self.assertEqual(mem.translations("TAND", CQ), ["People's Court"])
+        src = "Gửi TANDTC."
+        recs = prepare_records([_row("d:1", src, "Send to TANDTC.", [_ent(src, "TANDTC", CQ)]),
+                                _row("d:2", src, "Send to the Supreme People's Court.", [_ent(src, "TANDTC", CQ)])])
+        report = epr(recs, mem)
+        self.assertEqual((report["all"]["preserved"], report["all"]["checkable"]), (1, 2))
+
+    def test_international_acronyms_accept_the_acronym_or_the_english_name(self):
+        mem = TermMemory.from_rows(self.ROWS, acronym_rule=True)
+        src = "Ý kiến của VCCI."
+        ent = [_ent(src, "VCCI", CQ)]
+        for hyp in ("Opinion of VCCI.", "Opinion of the Vietnam Chamber of Commerce and Industry."):
+            self.assertEqual(epr(prepare_records([_row("d:1", src, hyp, ent)]), mem)["all"]["preserved"], 1)
+
+
 class PrepareRecordsTest(unittest.TestCase):
     def test_reads_pap_ner_fields_and_separate_hypotheses(self):
         src = "Bộ Tư pháp hướng dẫn."

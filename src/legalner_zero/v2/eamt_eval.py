@@ -81,14 +81,45 @@ def code_in(hyp_code: str, code: str) -> bool:
 # ---------------------------------------------------------------- inputs
 
 
+# T57 (iii) acronym rule for EPR (opt-in: TermMemory(acronym_rule=True), eval_eamt.py --acronym-rule).
+# 1. A Vietnamese acronym at the head of an entity is expanded before the term-memory lookup, so "UBND cấp tỉnh"
+#    is checked like "Ủy ban nhân dân cấp tỉnh" and "TANDTC" like "Tòa án nhân dân tối cao". Leaving a Vietnamese
+#    acronym untranslated in English output does not count as preserved.
+# 2. An international acronym (VCCI, WIPO, ...) is preserved when the output keeps the acronym or gives the
+#    English full name.
+VI_ACRONYMS: dict[str, tuple[str, ...]] = {
+    "UBND": ("ủy ban nhân dân",), "HĐND": ("hội đồng nhân dân",), "TAND": ("tòa án nhân dân",),
+    "TANDTC": ("tòa án nhân dân tối cao",), "VKSND": ("viện kiểm sát nhân dân",),
+    "VKSNDTC": ("viện kiểm sát nhân dân tối cao",), "NHNN": ("ngân hàng nhà nước",),
+    "BHXH": ("bảo hiểm xã hội",), "MTTQ": ("mặt trận tổ quốc",),
+}
+INTL_ACRONYMS: dict[str, tuple[str, ...]] = {
+    "VCCI": ("VCCI", "Vietnam Chamber of Commerce and Industry"),
+    "WIPO": ("WIPO", "World Intellectual Property Organization"),
+    "WTO": ("WTO", "World Trade Organization"),
+    "ASEAN": ("ASEAN", "Association of Southeast Asian Nations"),
+}
+
+
+def expand_vi_acronym(vi: str) -> list[str]:
+    """'UBND cấp tỉnh' -> ['ủy ban nhân dân cấp tỉnh']; [] when the entity does not start with a known acronym."""
+    parts = unicodedata.normalize("NFC", vi).strip().split(None, 1)
+    if not parts:
+        return []
+    head = parts[0].strip("(),.;:").upper()
+    rest = parts[1] if len(parts) > 1 else ""
+    return [f"{full} {rest}".strip() for full in VI_ACRONYMS.get(head, ())]
+
+
 class TermMemory:
     """VI term -> EN translations, from dynamic_glossary_clean.jsonl (preferred first, then by frequency)."""
 
-    def __init__(self, entries: Mapping[tuple[str, str], list[str]] | None = None):
+    def __init__(self, entries: Mapping[tuple[str, str], list[str]] | None = None, *, acronym_rule: bool = False):
         self._entries = dict(entries or {})
+        self.acronym_rule = acronym_rule
 
     @classmethod
-    def from_rows(cls, rows: Iterable[Mapping]) -> "TermMemory":
+    def from_rows(cls, rows: Iterable[Mapping], *, acronym_rule: bool = False) -> "TermMemory":
         ranked: dict[tuple[str, str], list[tuple]] = defaultdict(list)
         for row in rows:
             if row.get("en_kind", "translation") != "translation":
@@ -102,10 +133,17 @@ class TermMemory:
                 if normalize_en(en) not in {normalize_en(s) for s in seen}:
                     seen.append(en)
             entries[key] = seen
-        return cls(entries)
+        return cls(entries, acronym_rule=acronym_rule)
 
     def translations(self, vi: str, label: str) -> list[str]:
-        return list(self._entries.get((_normalize_text(vi), label), []))
+        out = list(self._entries.get((_normalize_text(vi), label), []))
+        if self.acronym_rule:
+            extra = [t for alt in expand_vi_acronym(vi) for t in self._entries.get((_normalize_text(alt), label), [])]
+            extra += list(INTL_ACRONYMS.get(unicodedata.normalize("NFC", vi).strip().upper(), ()))
+            for term in extra:
+                if normalize_en(term) not in {normalize_en(t) for t in out}:
+                    out.append(term)
+        return out
 
     def __len__(self) -> int:
         return len(self._entries)
