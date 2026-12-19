@@ -99,6 +99,8 @@ def main(argv: list[str] | None = None, *, comet_factory=CometScorer, locator_fa
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--hyp-file", type=Path)
     parser.add_argument("--glossary", type=Path, help="dynamic_glossary_clean.jsonl (term memory for EPR/DECR)")
+    parser.add_argument("--acronym-rule", action="store_true",
+                        help="T57: expand leading VI acronyms (UBND, TAND, TANDTC ...) and accept international ones (VCCI)")
     parser.add_argument("--comet-model", help="reference-based COMET checkpoint, e.g. Unbabel/wmt22-comet-da")
     parser.add_argument("--comet-qe-model", help="reference-free checkpoint, e.g. Unbabel/wmt22-cometkiwi-da")
     parser.add_argument("--batch-size", type=int, default=16)
@@ -113,7 +115,7 @@ def main(argv: list[str] | None = None, *, comet_factory=CometScorer, locator_fa
 
     hyps = read_hyps(args.hyp_file) if args.hyp_file else None
     records = prepare_records(_read_jsonl(args.input), hyps)
-    memory = TermMemory.from_rows(_read_jsonl(args.glossary)) if args.glossary else None
+    memory = TermMemory.from_rows(_read_jsonl(args.glossary), acronym_rule=args.acronym_rule) if args.glossary else None
     comet = comet_factory(args.comet_model, batch_size=args.batch_size, gpus=args.gpus) if args.comet_model else None
     comet_qe = (
         comet_factory(args.comet_qe_model, batch_size=args.batch_size, gpus=args.gpus) if args.comet_qe_model else None
