@@ -64,6 +64,16 @@ class T58DiagnosticsTest(unittest.TestCase):
         self.assertIn("VAN_BAN", msgs[0]["content"])
         self.assertIn("K=0", msgs[0]["content"])
 
+    def test_literal_en_gollie_prompt_preserves_exact_schema_and_tags(self):
+        from legalner_zero.v2.guideline_schema import build_gollie_zero_shot_messages
+        txt = "Under Article 8 of the European Convention on Human Rights."
+        vi_msgs = build_gollie_zero_shot_messages(txt, prompt_lang="vi")
+        en_msgs = build_gollie_zero_shot_messages(txt, prompt_lang="en_literal")
+        self.assertEqual(vi_msgs[1]["content"], en_msgs[1]["content"])
+        self.assertIn("class CO_QUAN(Entity):", en_msgs[0]["content"])
+        self.assertIn("class VAN_BAN(Entity):", en_msgs[0]["content"])
+        self.assertIn("<TARGET_TEXT>", en_msgs[1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

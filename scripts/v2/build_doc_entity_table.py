@@ -50,8 +50,34 @@ STANDARD_VI_ACRONYMS: dict[str, tuple[str, ...]] = {
 }
 
 
+_VI_TONE_NORMALIZATIONS: tuple[tuple[str, str], ...] = (
+    ("oà", "òa"),
+    ("oá", "óa"),
+    ("oả", "ỏa"),
+    ("oã", "õa"),
+    ("oạ", "ọa"),
+    ("oè", "òe"),
+    ("oé", "óe"),
+    ("oẻ", "ỏe"),
+    ("oẽ", "õe"),
+    ("oẹ", "ọe"),
+    ("uỳ", "ùy"),
+    ("uý", "úy"),
+    ("uỷ", "ủy"),
+    ("uỹ", "ũy"),
+    ("uỵ", "ụy"),
+)
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:)])")
+_SPACE_AFTER_OPEN_PAREN_RE = re.compile(r"(\()\s+")
+
+
 def _norm_key(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).strip().split()).casefold()
+    s = " ".join(unicodedata.normalize("NFC", text).strip().split()).casefold()
+    s = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
+    s = _SPACE_AFTER_OPEN_PAREN_RE.sub(r"\1", s)
+    for old, new in _VI_TONE_NORMALIZATIONS:
+        s = s.replace(old, new)
+    return s
 
 
 def _expand_leading_acronym(norm_vi: str) -> list[str]:

@@ -102,6 +102,43 @@ class DocEntityTableTest(unittest.TestCase):
         self.assertEqual(by_vi[("Chỉ thị 11/CT-TTg", "VAN_BAN")]["locked_en"], "11/CT-TTg")
         self.assertEqual(by_vi[("Nghị quyết số 26-NQ/TW", "VAN_BAN")]["locked_en"], "26-NQ/TW")
 
+    def test_normalizes_vi_tone_placement_and_space_before_comma(self):
+        with TemporaryDirectory() as tmp:
+            gl_path = Path(tmp) / "glossary.jsonl"
+            gl_path.write_text(
+                json.dumps(
+                    {
+                        "vi": "Bộ Văn hóa, Thể thao và Du lịch",
+                        "en": "Ministry of Culture, Sports and Tourism",
+                        "label": "CO_QUAN",
+                        "frequency": 12,
+                        "en_kind": "translation",
+                        "preferred": True,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            glossary = self.mod.load_clean_glossary(gl_path)
+
+        preds = [
+            {
+                "segment_id": "DocC:S1",
+                "sample_id": "DocC",
+                "text": "bộ văn hoá , thể thao và du lịch phối hợp với Bộ Văn hóa, Thể thao và Du lịch.",
+                "entities": [
+                    {"start": 0, "end": 32, "text": "bộ văn hoá , thể thao và du lịch", "label": "CO_QUAN"},
+                    {"start": 46, "end": 77, "text": "Bộ Văn hóa, Thể thao và Du lịch", "label": "CO_QUAN"},
+                ],
+            }
+        ]
+        table, _ = self.mod.build_document_entity_table(preds, glossary)
+        self.assertEqual(len(table), 1)
+        self.assertEqual(table[0]["count"], 2)
+        self.assertEqual(table[0]["locked_en"], "Ministry of Culture, Sports and Tourism")
+        self.assertEqual(table[0]["match_source"], "glossary_exact")
+
 
 if __name__ == "__main__":
     unittest.main()

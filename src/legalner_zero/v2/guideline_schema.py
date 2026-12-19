@@ -109,6 +109,85 @@ class VAN_BAN(Entity):
     """
     span: str'''
 
+# Strict 1-to-1 literal English translation of ZERO_SHOT_GUIDELINE_SPEC (same rules, same scope,
+# zero added concepts or label expansions) for controlled 2x2 factorial disentanglement in T58(4b).
+ZERO_SHOT_GUIDELINE_SPEC_EN_LITERAL = {
+    "CO_QUAN": {
+        "definition": (
+            "Proper name or identifiable abbreviation of a state agency, socio-political-professional "
+            "organization, international organization, public service unit/subordinate unit of a state "
+            "agency with a proper name, state policy bank, or agency-level name with a type noun plus "
+            "capitalized sector name."
+        ),
+        "boundaries": (
+            "Take the entire name phrase from the type noun to the end of the name, including commas and "
+            "'and' belonging to the same name; keep administrative level and geographic place. "
+            "A subordinate unit name is ONE span; do not separately tag a parent agency embedded inside the name. "
+            "An official title preceding an agency name (Minister, Deputy Minister, Prime Minister, Deputy Prime Minister, "
+            "Director General, Director, Department Head, Chief Inspector, Chief of Office, Chief Justice, Chief Prosecutor, "
+            "Chairperson, Head) does NOT cancel the entity: drop the title words but STILL TAG the agency name immediately "
+            "following it; drop leading 'The/all' plural quantifiers and trailing functional descriptions. "
+            "DROP 'Joint' in 'Joint Ministry', drop trailing national motto/term/session numbers (keep country name if "
+            "part of the official name). "
+            "If 'X under Y' has X as a proper name, split into 2 spans X and Y; if X is a generic phrase, take only Y. "
+            "In a list, split into separate spans when a new agency type noun appears; without a new type noun, keep as one name. "
+            "Tag abbreviations used as organization names; full name with abbreviation are 2 spans, dropping parentheses and "
+            "'hereinafter referred to as'; do not tag codes inside document numbers. "
+            "An issuing agency after 'of' is a separate span. "
+            "Standalone agency-system names (People's Court, People's Procuracy, Trade Union) are still tagged."
+        ),
+        "do_not_tag": (
+            "DO NOT tag enterprises, companies, commercial banks, personal names, or standalone official titles "
+            "without an agency name; "
+            "DO NOT tag generic functional/type phrases without a proper name (agency, competent agency, "
+            "competent court, state agency, tax agency, other organization, the State, committee, "
+            "central level, local level, customs); "
+            "DO NOT tag bare type nouns (Ministry, ministries, ministerial-level agencies, levels, sectors, Court, "
+            "foreign court); "
+            "DO NOT tag ad-hoc case councils (Arbitration Council) or internal program/project units "
+            "(Steering Committee, Secretariat, Chief of Office); "
+            "DO NOT tag standalone 'Department Inspectorate' without 'Chief'; "
+            "if a name is broken by extraction errors (national header or motto inserted mid-name), tag NO fragment."
+        ),
+    },
+    "VAN_BAN": {
+        "definition": (
+            "Reference to ONE document identifiable directly in the segment by proper name or document code: "
+            "Constitution, Code, Law, Ordinance, Promulgation Order, Decree, Resolution, Decision, Directive, "
+            "Circular, Joint Circular, named Charter/Statute, named treaty, or draft with a specific name/code."
+        ),
+        "boundaries": (
+            "Span from the document type or proper name to the end of the document code (including 'No.'/'No.:' "
+            "and the full code). "
+            "If a document code IS PRESENT, DROP any date/month/year after the code. "
+            "If NO document code is present, KEEP the enactment date or year written immediately after the name; "
+            "drop effective dates, meeting dates, period years, and years separated from the name by another phrase. "
+            "An amending/supplementing document without its own code, even amending multiple laws, is ONE continuous span, "
+            "without splitting sub-laws; if both the amending document and amended document have codes, tag as 2 spans. "
+            "DROP clause indices ('Article', 'clause', 'point', 'Appendix') and drop leading 'draft'. "
+            "STOP before 'of + issuing agency' and before subject summaries ('on', 'detailing', 'guiding implementation') "
+            "unless part of the official title. "
+            "Do not split an agency embedded inside a document title into CO_QUAN. "
+            "Tag short names or abbreviations referring to one specific document; full name with abbreviation are 2 spans, "
+            "dropping parentheses; if a name or code is repeated in parentheses after 'hereinafter abbreviated as', tag "
+            "the repeated part separately. "
+            "Tag a standalone document code as its code."
+        ),
+        "do_not_tag": (
+            "DO NOT tag official letters, official dispatches (even with codes), reports, notices, submissions, "
+            "protection certificates, court judgments, dossiers, or case numbers; "
+            "DO NOT tag generic or anaphoric references (this Law, this Decree, this Regulation, that law, "
+            "guiding Decree, other laws, land law in general, legal normative documents, international treaties in general, "
+            "standalone 'Article 5'); "
+            "DO NOT tag bare document types without a code or proper name (including a document type 'of' an official title) "
+            "or unnumbered unnamed lists; "
+            "DO NOT tag the self-name of the document currently being read: self-identifying title, promulgation clause in "
+            "the preamble (still tag the agency in that clause), or 'No.: ...' header line; still tag OTHER documents cited "
+            "inside that title."
+        ),
+    },
+}
+
 
 def verify_zero_shot_purity(messages: list[dict[str, str]]) -> None:
     """Ensure prompts contain ZERO labeled sentence demonstrations (strict K_prompt_shots = 0).
@@ -165,15 +244,28 @@ def build_gollie_zero_shot_messages(
     heading: str = "",
     before: str = "",
     after: str = "",
+    *,
+    prompt_lang: str = "vi",
 ) -> list[dict[str, str]]:
-    """Build strict 0-shot GoLLIE-style guideline-conditioned messages for LegalGoLLIE-Zero."""
+    """Build strict 0-shot GoLLIE-style guideline-conditioned messages for LegalGoLLIE-Zero.
+
+    `prompt_lang="vi"` uses the locked Vietnamese guideline spec; `prompt_lang="en_literal"` uses
+    the exact same GoLLIE Python schema, system wrapper, and XML tags with a strict 1-to-1 literal
+    English translation of the guideline spec (for controlled factorial analysis in T58).
+    """
+    if prompt_lang == "vi":
+        spec = ZERO_SHOT_GUIDELINE_SPEC
+    elif prompt_lang == "en_literal":
+        spec = ZERO_SHOT_GUIDELINE_SPEC_EN_LITERAL
+    else:
+        raise ValueError(f"Unsupported prompt_lang {prompt_lang!r}; expected 'vi' or 'en_literal'")
     schema_block = GOLLIE_SCHEMA_TEMPLATE.format(
-        co_quan_def=ZERO_SHOT_GUIDELINE_SPEC["CO_QUAN"]["definition"],
-        co_quan_bounds=ZERO_SHOT_GUIDELINE_SPEC["CO_QUAN"]["boundaries"],
-        co_quan_neg=ZERO_SHOT_GUIDELINE_SPEC["CO_QUAN"]["do_not_tag"],
-        van_ban_def=ZERO_SHOT_GUIDELINE_SPEC["VAN_BAN"]["definition"],
-        van_ban_bounds=ZERO_SHOT_GUIDELINE_SPEC["VAN_BAN"]["boundaries"],
-        van_ban_neg=ZERO_SHOT_GUIDELINE_SPEC["VAN_BAN"]["do_not_tag"],
+        co_quan_def=spec["CO_QUAN"]["definition"],
+        co_quan_bounds=spec["CO_QUAN"]["boundaries"],
+        co_quan_neg=spec["CO_QUAN"]["do_not_tag"],
+        van_ban_def=spec["VAN_BAN"]["definition"],
+        van_ban_bounds=spec["VAN_BAN"]["boundaries"],
+        van_ban_neg=spec["VAN_BAN"]["do_not_tag"],
     )
     system_prompt = (
         "Follow the Python annotation guideline schema strictly in zero-shot mode. "
@@ -195,6 +287,18 @@ def build_gollie_zero_shot_messages(
     ]
     verify_zero_shot_purity(messages)
     return messages
+
+
+def build_gollie_zero_shot_messages_en_literal(
+    text: str,
+    heading: str = "",
+    before: str = "",
+    after: str = "",
+) -> list[dict[str, str]]:
+    """Strict 1-to-1 literal English GoLLIE prompt (same template, tags, and label scope as VI)."""
+    return build_gollie_zero_shot_messages(
+        text, heading=heading, before=before, after=after, prompt_lang="en_literal"
+    )
 
 
 def _extract_json_payload(raw_output: str) -> dict | list | None:
