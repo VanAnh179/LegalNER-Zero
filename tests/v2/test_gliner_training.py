@@ -325,6 +325,39 @@ class GLiNERTrainingTest(unittest.TestCase):
         self.assertEqual(captured["entity_types"], [labels])
         self.assertEqual(out["id_to_classes"], [{1: labels[0], 2: labels[1]}])
 
+    def test_augment_rows_with_lowercase_preserves_offsets_and_ratio(self):
+        from legalner_zero.v2.gliner_training import augment_rows_with_lowercase
+
+        rows = [
+            {
+                "segment_id": f"d{i}:S1",
+                "heading": "Điều 1. Quy định",
+                "text": "Bộ Tư pháp hướng dẫn thi hành Luật Đất đai.",
+                "entities": [{"start": 0, "end": 10, "text": "Bộ Tư pháp", "label": "CO_QUAN", "consensus_tier": "high"}],
+                "hard_negatives": [],
+            }
+            for i in range(8)
+        ] + [
+            {
+                "segment_id": f"e{i}:S1",
+                "heading": "",
+                "text": "Quy định chung áp dụng thống nhất.",
+                "entities": [],
+                "hard_negatives": [],
+            }
+            for i in range(8)
+        ]
+        aug, stats = augment_rows_with_lowercase(rows, ratio=0.25, seed=20261213)
+        self.assertEqual(len(aug), 20)
+        self.assertEqual(stats["lowercase_added"], 4)
+        self.assertEqual(stats["lowercase_added_positive"], 2)
+        self.assertEqual(stats["lowercase_added_empty"], 2)
+        low_rows = [r for r in aug if r.get("is_lowercase_aug")]
+        for r in low_rows:
+            self.assertEqual(r["text"], r["text"].lower())
+            for e in r["entities"]:
+                self.assertEqual(r["text"][e["start"] : e["end"]], e["text"])
+
 
 if __name__ == "__main__":
     unittest.main()
