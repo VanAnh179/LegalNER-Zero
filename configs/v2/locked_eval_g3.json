@@ -1,0 +1,76 @@
+{
+  "version": "g3-v1",
+  "locked_on": "2026-12-20",
+  "task": "T68",
+  "decision": "PASS_AND_FREEZE_STAGE4_OPEN",
+  "code_commit_base": "b095a04",
+  "zero_shot_purity": {
+    "n_train_human": 0,
+    "k_prompt_shots": 0,
+    "n_val_human": 0
+  },
+  "gate3_criteria_audit": {
+    "criterion_1_ner_crosscheck": {
+      "status": "PASS",
+      "t54_vs_gate2_scoreboard_fields_matched": "4038/4038 (0 diffs; 4152/4152 incl. CI & ablation)",
+      "t59_vs_t65_2_mismatches": 0,
+      "locked_ner_system": "M1-full (LegalGLiNER-Zero, no_context, tau_CO_QUAN=0.60, tau_VAN_BAN=0.45)",
+      "post_hoc_extensions_kept_separate": [
+        "M1-case-aug (T59): +0.164 exact F1 on lowercase Tier A (p=0.000), +0.195 on PAP 2000 (p=0.000), +0.058 on test120 (p=0.018)",
+        "M3-surgical (T58/T60): rescues 3/7 long spans (>12 tokens) on Tier A without OOD degradation; 744.25 ms/seg E2E on T4"
+      ]
+    },
+    "criterion_2_t57_human_verification": {
+      "status": "PASS",
+      "human_review_strict": "57/60 (95.0%, Wilson 95% CI [86.3%, 98.3%])",
+      "human_review_lenient": "60/60 (100.0%, 0 wrong entities)",
+      "clean_en_refs_coverage": "345/493 entities (70.0%) on 1403 VLSP segments; en2vi excluded",
+      "clean_reference_units": "155/255 units (178 segments; 23 units / 32 segments touching test120)",
+      "comet_trial_sanity": "CTRL_ref_as_mt 0.8825 > real10 mean 0.7845 > CTRL_wrong_mt 0.4823",
+      "acronym_rule_locked": true
+    },
+    "criterion_3_mt_5_milestones_and_fallbacks": {
+      "status": "PASS_WITH_FALLBACK_RULES",
+      "epr_numbers_all_suites_all_milestones": 1.0,
+      "vlsp_9docs_comet": "MT-0 0.843 -> MT-2/3/4 0.844 (+0.001, p=0.004-0.021; no drop)",
+      "pap_ner_mt_200_epr_name": "MT-0 0.408 -> MT-2 0.446 (+0.037, p=0.000), MT-3/MT-4 0.449 (+0.041, p=0.000)",
+      "pap_ner_mt_200_qe_labse": "MT-0 0.824 -> MT-2 0.824, MT-3/MT-4 0.826 (no drop)",
+      "fallback_rule_official_mt_system": {
+        "official_system": "MT-2 (v2 Greedy + Post-edit Gate)",
+        "rationale": "MT-4 ties MT-3 on EPR names (120/267 on PAP, 373/410 on VLSP 9 docs; 197/200 PAP identical), MT-3 does not beat MT-2 significantly (+0.004, p=0.390, 1 entity), and T66 audit found 0 severe non-entity errors for MT-2 vs 3 for MT-3 and 2 for MT-4.",
+        "full_5_milestone_evidence_retained": ["MT-0", "MT-1", "MT-2", "MT-3", "MT-4"]
+      },
+      "fallback_rule_quality_metrics": {
+        "vlsp_reference_metric": "Unbabel/wmt22-comet-da (on 155 clean units; 23 touching test120)",
+        "pap_reference_free_metric": "sentence-transformers/LaBSE cosine (fallback because Unbabel/wmt22-cometkiwi-da is gated on Hugging Face)"
+      }
+    }
+  },
+  "frozen_mt_backbone": {
+    "model": "HY-MT2-1.8B A1 merged (frozen, no additional MT training)",
+    "weights_sha256": "5dc305ae6c33c15a8440a4a8f9183e411004079eb737bc2da417b6a932dead81"
+  },
+  "frozen_artifacts_sha256": {
+    "configs/v2/locked_eval_g2.json": "8eae4b0e55e5403f01c469e80a10247de48fc7fcaeeb587674a01e35cedd4242",
+    "outputs/v2/gate2_scoreboard/gate2_locked_scoreboard.json": "3fa23c32304577aaab87dbd0fca5b354b7e92f3f6e2d46d2f42549cf5e3004ee",
+    "outputs/v2/t54_g2_official/g2_official_scores.json": "562a0ffe9b913b9f2431d1c2d7096054e524a800ac0ed8a226dd14c9a0d1499a",
+    "outputs/v2/t54_g2_official/pap_boundary_audit_20_v9.jsonl": "72ac1785fedd1d7651f9a60a921825dead631ed3864834acde1979b7d6ff65f5",
+    "outputs/v2/t57_human_review/ket_qua_ra_tay.json": "b3836663c23c291edd5ec5968e35d18863ede8186435cb42d418d1a805721844",
+    "outputs/v2/t57_eamt_refs/vlsp_1403_eamt_refs.jsonl": "01b4b1f01d6403afdc3495007f76b213d834e207d0b340c8f8f2a9d0027e6e01",
+    "outputs/v2/t57_eamt_refs/vlsp_ref_units.jsonl": "27092cff479bb565c16a433af919622d17a7d0903d8190ed00d697240b7a267f",
+    "outputs/v2/t57_eamt_refs/vlsp_eamt_refs.stats.json": "ace166d9d2972bdfa2a090d6f97e4492859416c96bcc38f9635bdbf2aaffa4ac",
+    "outputs/v2/t57_comet_trial/comet_trial_scores.jsonl": "dada5a7a667a8c85f7e184f4f02e2d47e4cc40bb75fd6a2219718d20db6bfc4f",
+    "outputs/v2/t58_diagnostics/t58_ood_m1_ablation_bootstrap.json": "db1623f99a0680e41fadec076f86da14198141fc4665b084d762773ecde7728f",
+    "outputs/v2/t58_diagnostics/t58_lowercase_stress_test.json": "cad6039b4981f67eecc0cf210f074d3e476bef2050d5238b4b7cad27b7755b80",
+    "outputs/v2/t58_diagnostics/t58_2x2_factorial_intlawner.json": "23abd9baa77ec613a10b7782d3061ee6bee43218536338dd7f46c140309dd06c",
+    "outputs/v2/t58_diagnostics/m3_surgical/t58_m3_surgical_summary.json": "f3e1e96703af2dec002bdd104d534b3b64ec16cf0ec313eb06dc3c14882f048a",
+    "outputs/v2/t59_m1_case_aug_kaggle/t59_eval_vs_m1_full.json": "6850c572defed0bdfae8944ca9f878c557a5a73278da2170a89d8b9c7d07adcc",
+    "outputs/v2/t60_latency_kaggle/t60_latency/ner_latency_3runs.json": "b0618da3ac73d34a4edff44f693d7a6d942e27a0e8e56c8a6e404fb63fcdc70a",
+    "outputs/v2/t60_m3_e2e_kaggle/t60_latency/m3_surgical_e2e_3runs.json": "3ffe043fd665d88454e5fa547609bd351bbfdcf5354e4884f41c39b3aad0ab7d",
+    "outputs/v2/t65_gd3_official/gd3_official_scores.json": "dc2d6c3394d3b6f7ed5559d0a5f9054448a318cae4c3681746442cdb7fbc38e3",
+    "outputs/v2/t65_gd3_official/m1_case_aug_scores.json": "9d9e5280edd6f59ad8e7c7b07958f3fda80ee208713ad50b14ea7fa6d68ff246",
+    "outputs/v2/t66_gd3_review/demo20_v1_vs_v2.jsonl": "56c2dd07ddf8e715c760e6bf5e02d91e2901fc64e9437fdf081866",
+    "outputs/v2/t66_gd3_review/pap20_mt0_vs_mt4.jsonl": "d15c94922de67b1e4d5811057a044b6bdfdb894ea3f2082f7992f47f26e95e0a",
+    "outputs/v2/t66_gd3_review/pap_changed_25_graded.jsonl": "5410834b93be5a328f0ca0880d6df3e730e7b6b228bd3355431a9dffde3d693a"
+  }
+}
