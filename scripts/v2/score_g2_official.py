@@ -89,6 +89,11 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _resolve_benchmark(base: Path, subdir: str, filename: str) -> Path:
+    nested = base / subdir / filename
+    return nested if nested.exists() else base / filename
+
+
 class Store:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -100,10 +105,10 @@ class Store:
         self.gold_path = {
             "dev40": ROOT / lock["gold"]["dev40"]["file"],
             "test120": ROOT / lock["gold"]["test120"]["file"],
-            "pap_ner_test_2000": pap / "pap_ner_test_2000.jsonl",
-            "pap_ner_mt_200": pap / "pap_ner_mt_200.jsonl",
-            "pap_ner_test_full": pap / "pap_ner_test_full.jsonl",
-            "intlawner_test": pap / "intlawner_test_mapped.jsonl",
+            "pap_ner_test_2000": _resolve_benchmark(pap, "pap_ner", "pap_ner_test_2000.jsonl"),
+            "pap_ner_mt_200": _resolve_benchmark(pap, "pap_ner", "pap_ner_mt_200.jsonl"),
+            "pap_ner_test_full": _resolve_benchmark(pap, "pap_ner", "pap_ner_test_full.jsonl"),
+            "intlawner_test": _resolve_benchmark(pap, "intlawner", "intlawner_test_mapped.jsonl"),
         }
         for key, path in self.gold_path.items():
             want = lock["gold"][key]["sha256"]
@@ -133,7 +138,15 @@ class Store:
             return self.args.t52_dir / tier / inp / f"M1-full__{system[4:]}.jsonl"
         if system in QWEN:
             folder, stem = QWEN[system]
-            return self.args.t53_dir / folder / "predictions" / tier / inp / f"{stem}.jsonl"
+            direct = self.args.t53_dir / folder / "predictions" / tier / inp / f"{stem}.jsonl"
+            if direct.exists():
+                return direct
+            nested_parent = {"g2_qwen_m2": "m2", "g2_qwen_b2": "b2"}.get(folder)
+            if nested_parent:
+                nested = self.args.t53_dir / nested_parent / folder / "predictions" / tier / inp / f"{stem}.jsonl"
+                if nested.exists():
+                    return nested
+            return direct
         if system == "B0-v1-A":
             return self.args.v1_dir / "pred_A_all.jsonl"
         if system == "B0-v1-B":
@@ -356,9 +369,9 @@ def boundary_audit(store: Store, n: int = 20) -> tuple[list[dict], dict]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--t52-dir", type=Path, default=ROOT / "outputs/v2/g2_gliner_kaggle/g2_gliner/predictions")
-    parser.add_argument("--t53-dir", type=Path, default=ROOT / "Task của V.Anh/ban_giao_T53_g2_qwen_M2_B2_M3")
+    parser.add_argument("--t53-dir", type=Path, default=ROOT / "outputs/v2/g2_qwen_kaggle")
     parser.add_argument("--v1-dir", type=Path, default=ROOT / "outputs/public_test_120_eval")
-    parser.add_argument("--pap-gold-dir", type=Path, default=ROOT / "task của Trang")
+    parser.add_argument("--pap-gold-dir", type=Path, default=ROOT / "outputs/v2/benchmarks")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "outputs/v2/t54_g2_official")
     parser.add_argument("--eval-inputs-dir", type=Path, default=ROOT / "outputs/v2/g2_eval_inputs")
     args = parser.parse_args(argv)

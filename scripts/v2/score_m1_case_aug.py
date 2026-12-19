@@ -28,30 +28,39 @@ from legalner_zero.v2.score_extended import paired_bootstrap, restrict_labels, s
 SEED = 20261215
 N_BOOT = 2000
 BOTH = ("CO_QUAN", "VAN_BAN")
-T58_T61 = ROOT / "Task của V.Anh/ban_giao_T58_T61_chan_doan_do_tre_va_doc_entity"
-T59 = T58_T61 / "t59_m1_case_aug_kaggle"
-T52 = ROOT / "outputs/v2/g2_gliner_kaggle/g2_gliner/predictions"
-LOWER = T58_T61 / "t58_t61_m1_kaggle/t58_t61_m1/t58_lowercase"
-PAP = ROOT / "task của Trang"
+O = ROOT / "outputs/v2"
+T59_DEFAULT = O / "t59_m1_case_aug_kaggle"
+T52_DEFAULT = O / "g2_gliner_kaggle/g2_gliner/predictions"
+LOWER_DEFAULT = O / "t58_t61_m1_kaggle/t58_t61_m1/t58_lowercase"
+BENCH_DEFAULT = O / "benchmarks"
 ANN = ROOT / "data/annotations"
 
-# set -> list of (gold file, M1-full file, M1-case-aug file, eval-input file with text), labels
-PARTS = {
-    "dev40": (ANN / "dev40_reviewed_labels.jsonl", T52 / "tier_a/dev40/M1-full__no_context.jsonl",
-              T59 / "t59_m1_case_aug/predictions/tier_a/dev40/M1-case-aug__no_context.jsonl"),
-    "test120": (ANN / "test120_reviewed_labels.jsonl", T52 / "tier_a/test120/M1-full__no_context.jsonl",
-                T59 / "t59_m1_case_aug/predictions/tier_a/test120/M1-case-aug__no_context.jsonl"),
-    "dev40_lower": (ANN / "dev40_reviewed_labels.jsonl", LOWER / "M1-full__dev40__lower.jsonl",
-                    T59 / "t59_m1_case_aug/predictions/tier_a/dev40_lower/M1-case-aug__no_context.jsonl"),
-    "test120_lower": (ANN / "test120_reviewed_labels.jsonl", LOWER / "M1-full__test120__lower.jsonl",
-                      T59 / "t59_m1_case_aug/predictions/tier_a/test120_lower/M1-case-aug__no_context.jsonl"),
-    "pap_ner_mt_200": (PAP / "pap_ner_mt_200.jsonl", T52 / "tier_b/pap_ner_mt_200/M1-full__no_context.jsonl",
-                       T59 / "t59_m1_case_aug/predictions/tier_b/pap_ner_mt_200/M1-case-aug__no_context.jsonl"),
-    "pap_ner_test_2000": (PAP / "pap_ner_test_2000.jsonl", T52 / "tier_b/pap_ner_test_2000/M1-full__no_context.jsonl",
-                          T59 / "t59_m1_case_aug/predictions/tier_b/pap_ner_test_2000/M1-case-aug__no_context.jsonl"),
-    "intlawner_test": (PAP / "intlawner_test_mapped.jsonl", T52 / "tier_c/intlawner_test/M1-full__no_context.jsonl",
-                       T59 / "t59_m1_case_aug/predictions/tier_c/intlawner_test/M1-case-aug__no_context.jsonl"),
-}
+
+def _resolve_benchmark(base: Path, subdir: str, filename: str) -> Path:
+    nested = base / subdir / filename
+    return nested if nested.exists() else base / filename
+
+
+def build_parts(t52: Path, t59: Path, lower: Path, bench: Path) -> dict[str, tuple[Path, Path, Path]]:
+    return {
+        "dev40": (ANN / "dev40_reviewed_labels.jsonl", t52 / "tier_a/dev40/M1-full__no_context.jsonl",
+                  t59 / "t59_m1_case_aug/predictions/tier_a/dev40/M1-case-aug__no_context.jsonl"),
+        "test120": (ANN / "test120_reviewed_labels.jsonl", t52 / "tier_a/test120/M1-full__no_context.jsonl",
+                    t59 / "t59_m1_case_aug/predictions/tier_a/test120/M1-case-aug__no_context.jsonl"),
+        "dev40_lower": (ANN / "dev40_reviewed_labels.jsonl", lower / "M1-full__dev40__lower.jsonl",
+                        t59 / "t59_m1_case_aug/predictions/tier_a/dev40_lower/M1-case-aug__no_context.jsonl"),
+        "test120_lower": (ANN / "test120_reviewed_labels.jsonl", lower / "M1-full__test120__lower.jsonl",
+                          t59 / "t59_m1_case_aug/predictions/tier_a/test120_lower/M1-case-aug__no_context.jsonl"),
+        "pap_ner_mt_200": (_resolve_benchmark(bench, "pap_ner", "pap_ner_mt_200.jsonl"),
+                           t52 / "tier_b/pap_ner_mt_200/M1-full__no_context.jsonl",
+                           t59 / "t59_m1_case_aug/predictions/tier_b/pap_ner_mt_200/M1-case-aug__no_context.jsonl"),
+        "pap_ner_test_2000": (_resolve_benchmark(bench, "pap_ner", "pap_ner_test_2000.jsonl"),
+                              t52 / "tier_b/pap_ner_test_2000/M1-full__no_context.jsonl",
+                              t59 / "t59_m1_case_aug/predictions/tier_b/pap_ner_test_2000/M1-case-aug__no_context.jsonl"),
+        "intlawner_test": (_resolve_benchmark(bench, "intlawner", "intlawner_test_mapped.jsonl"),
+                           t52 / "tier_c/intlawner_test/M1-full__no_context.jsonl",
+                           t59 / "t59_m1_case_aug/predictions/tier_c/intlawner_test/M1-case-aug__no_context.jsonl"),
+    }
 SECTIONS = {
     "dev40": (["dev40"], BOTH), "test120": (["test120"], BOTH), "tier_a_160": (["dev40", "test120"], BOTH),
     "dev40_lower": (["dev40_lower"], BOTH), "test120_lower": (["test120_lower"], BOTH),
@@ -82,8 +91,13 @@ def rel(path: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--t52-dir", type=Path, default=T52_DEFAULT)
+    parser.add_argument("--t59-dir", type=Path, default=T59_DEFAULT)
+    parser.add_argument("--t58-lower-dir", type=Path, default=LOWER_DEFAULT)
+    parser.add_argument("--benchmarks-dir", type=Path, default=BENCH_DEFAULT)
     parser.add_argument("--out-dir", type=Path, default=ROOT / "outputs/v2/t65_gd3_official")
     args = parser.parse_args(argv)
+    parts_map = build_parts(args.t52_dir, args.t59_dir, args.t58_lower_dir, args.benchmarks_dir)
     log, errors, files = [], [], {}
 
     def check(ok: bool, msg: str) -> None:
@@ -91,13 +105,13 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             errors.append(msg)
 
-    sums = T59 / "t59_m1_case_aug/predictions/SHA256SUMS.txt"
+    sums = args.t59_dir / "t59_m1_case_aug/predictions/SHA256SUMS.txt"
     bad = [n for d, n in (line.split(None, 1) for line in sums.read_text(encoding="utf-8").splitlines() if line.strip())
            if sha256(sums.parent / n.strip().lstrip("*")) != d]
     check(not bad, f"T59 predictions SHA256SUMS.txt {'all match' if not bad else bad}")
     lock = json.loads((ROOT / "configs/v2/locked_eval_g2.json").read_text(encoding="utf-8"))
     data = {}
-    for part, (gold_p, full_p, aug_p) in PARTS.items():
+    for part, (gold_p, full_p, aug_p) in parts_map.items():
         for p in (gold_p, full_p, aug_p):
             files[rel(p)] = sha256(p)
         gold, full, aug = read_entities(gold_p), read_entities(full_p), read_entities(aug_p)
@@ -105,11 +119,11 @@ def main(argv: list[str] | None = None) -> int:
         data[part] = (gold, full, aug)
     for key, name in (("dev40", "dev40"), ("test120", "test120"), ("pap_ner_mt_200", "pap_ner_mt_200"),
                       ("pap_ner_test_2000", "pap_ner_test_2000"), ("intlawner_test", "intlawner_test")):
-        check(files[rel(PARTS[key][0])] == lock["gold"][name]["sha256"], f"gold {name} hash = lock g2-v1")
+        check(files[rel(parts_map[key][0])] == lock["gold"][name]["sha256"], f"gold {name} hash = lock g2-v1")
     # the lower-case runs keep the gold offsets: every lower-case segment must be as long as the written one
     for part, orig in (("dev40_lower", "dev40"), ("test120_lower", "test120")):
         a = {json.loads(x)["segment_id"]: json.loads(x)["text"]
-             for x in PARTS[part][2].read_text(encoding="utf-8").splitlines() if x.strip()}
+             for x in parts_map[part][2].read_text(encoding="utf-8").splitlines() if x.strip()}
         src = {json.loads(x)["segment_id"]: json.loads(x)["text"] for x in
                (ROOT / f"outputs/v2/g2_eval_inputs/tier_a_{orig}.jsonl").read_text(encoding="utf-8").splitlines()
                if x.strip()}
@@ -119,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     out = {"task": "T65 (2) M1-case-aug", "post_hoc": True,
            "note": "M1-case-aug (T59) was trained after the g2-v1 lock; reported beside the locked table only.",
            "bootstrap": {"n_resamples": N_BOOT, "seed": SEED}, "sections": {}}
-    vanh = json.loads((T59 / "t59_eval_vs_m1_full.json").read_text(encoding="utf-8"))["comparisons"]
+    vanh = json.loads((args.t59_dir / "t59_eval_vs_m1_full.json").read_text(encoding="utf-8"))["comparisons"]
     mismatches = 0
     for sec, (parts, labels) in SECTIONS.items():
         gold, full, aug = {}, {}, {}

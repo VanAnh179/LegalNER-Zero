@@ -49,8 +49,8 @@ SEED = 20261215
 N_BOOT = 2000
 SLUG = {"MT-0": "mt0_baseline", "MT-1": "mt1_v1_greedy", "MT-2": "mt2_v2_greedy", "MT-3": "mt3_v2_mbr",
         "MT-4": "mt4_v2_doc_mbr"}
-VA = ROOT / "Task của V.Anh/ban_giao_T62_T63_eamt_v2_vlsp_p1/t63_eamt_kaggle/v2_eamt"
 O = ROOT / "outputs/v2"
+T63_DEFAULT = O / "t63_eamt_kaggle/v2_eamt"
 COMPARE = [("MT-0", "MT-1"), ("MT-0", "MT-2"), ("MT-0", "MT-3"), ("MT-0", "MT-4"), ("MT-1", "MT-2"),
            ("MT-2", "MT-3"), ("MT-3", "MT-4")]
 
@@ -523,7 +523,7 @@ def score(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("command", choices=("plan", "score"))
-    parser.add_argument("--t63-dir", type=Path, default=VA)
+    parser.add_argument("--t63-dir", type=Path, default=T63_DEFAULT)
     parser.add_argument("--t64-dir", type=Path, default=O / "t64_eamt_kaggle/v2_eamt")
     parser.add_argument("--t64-vlsp-suite", default="thu_tuc_to_tung_4docs")
     parser.add_argument("--t64-pap-suite", default="pap_ner_mt_200")
@@ -533,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--refs", type=Path, default=O / "t57_eamt_refs/vlsp_1403_eamt_refs.jsonl")
     parser.add_argument("--units", type=Path, default=O / "t57_eamt_refs/vlsp_ref_units.jsonl")
     parser.add_argument("--test120-gold", type=Path, default=ROOT / "data/annotations/test120_reviewed_labels.jsonl")
-    parser.add_argument("--pap-gold", type=Path, default=ROOT / "task của Trang/pap_ner_mt_200.jsonl")
+    parser.add_argument("--pap-gold", type=Path, default=O / "benchmarks/pap_ner/pap_ner_mt_200.jsonl")
     parser.add_argument("--glossary", type=Path, default=O / "t50_glossary_eamt/dynamic_glossary_clean.jsonl")
     parser.add_argument("--m1-zip-sha256", default="e09dacc4a82e9c8ec3a15f3ec086caead8817558a6391d1a3ad9db7b3719c6c4")
     parser.add_argument("--ner-threshold", type=float, default=0.1)
