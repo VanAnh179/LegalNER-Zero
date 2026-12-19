@@ -1,6 +1,9 @@
 # LegalNER-Zero
 
-Đồ án nhận diện tên cơ quan (`CO_QUAN`) và dẫn chiếu văn bản pháp luật (`VAN_BAN`) tiếng Việt theo hướng zero-shot. Nhóm so sánh cấu hình **A** (chỉ đọc đoạn đích) với cấu hình **B** (thêm tiêu đề Điều/Mục và tối đa một câu liền kề mỗi bên trong cùng Điều/Mục) trên cùng mô hình [Otter](https://huggingface.co/whoisjones/otter-cross-mmbert) (`configs/ner_ab.json`, revision `8729188e`, ngưỡng `0,50`), chốt cấu hình trên tập phát triển Sở hữu trí tuệ (40 đoạn) và chấm zero-shot trên hai miền giữ riêng của public test là Bất động sản (60 đoạn) và Thủ tục tố tụng (60 đoạn). Phần ứng dụng minh họa dùng đầu ra cấu hình B qua bộ lọc hậu xử lý để chèn gợi ý `HY_TERMS` khi dịch lại các đoạn nghi sai thực thể bằng Hy-MT2.
+Đồ án nhận diện tên cơ quan (`CO_QUAN`) và dẫn chiếu văn bản pháp luật (`VAN_BAN`) tiếng Việt theo hướng thuần zero-shot (`0` mẫu gán nhãn tay khi huấn luyện hay tạo prompt), kết hợp ứng dụng dịch máy bảo toàn thực thể pháp lý Việt–Anh (EA-MT).
+
+- **Phiên bản 1 (v1, mốc đối chứng):** So sánh cấu hình **A** (chỉ đọc đoạn đích) với **B** (thêm tiêu đề Điều/Mục và tối đa một câu liền kề mỗi bên) trên [Otter](https://huggingface.co/whoisjones/otter-cross-mmbert) (`configs/ner_ab.json`), chốt trên 40 đoạn dev Sở hữu trí tuệ và chấm zero-shot trên 120 đoạn public test (`F1 = 0,341 / 0,364`), kèm demo `HY_TERMS` 20 đoạn trên Hy-MT2.
+- **Phiên bản 2 (v2, đã chốt Gate 3 — khóa trên `main`):** Chưng cất nhãn bạc 3 góc nhìn (`View 1` Qwen2.5-14B, `View 2` đối chứng song ngữ Việt–Anh, `View 3` hậu kiểm quy tắc v9) để huấn luyện **LegalGLiNER-Zero (`M1-full`)** và **LegalGoLLIE-Zero (`M2`)**, chấm khóa trên 3 tầng benchmark (`VLSP 160`, `PAP_NER 2.000`, `IntLawNER 605`) và đánh giá dịch máy 5 mốc (`MT-0..MT-4`) trên trọng số HY-MT2-1.8B A1 đóng băng. Gate 3 khóa `M1-full` (nhánh NER) và `MT-2` (nhánh EA-MT an toàn nhất, giữ đủ bảng 5 mốc làm bằng chứng khoa học) tại `configs/v2/locked_eval_g3.json`.
 
 ## Cấu trúc thư mục
 
@@ -24,7 +27,10 @@
 | `scripts/build_demo_viewer.py` | Sinh tệp `demo_viewer.html` chạy hoàn toàn offline từ gói bàn giao T29 (`legalner_zero_bundle_20261202.zip`), tự đối chiếu 105 điểm số liệu trước khi ghi. |
 | `scripts/check_demo_viewer_browser.py` | Hậu kiểm tùy chọn trên Edge/Chrome headless qua Playwright (lỗi console/mạng, số liệu và tương tác trên cả 2 tab). |
 | `configs/ner_ab.json` | Cấu hình khóa cho Otter (checkpoint, revision, mô tả 2 nhãn, ngưỡng `0,50`, `heading_ends` dev). |
-| `tests/` | 9 tệp kiểm thử đơn vị (85 unit test khi có `LEGALNER_T29_ZIP`, 82 test không phụ thuộc gói ngoài Git) cho tách đoạn, lấy mẫu, ngữ cảnh A/B, kiểm nhãn, chấm điểm, demo Hy-MT2 và trình dựng demo viewer. |
+| `src/legalner_zero/v2/` | Mã nguồn lõi v2: chưng cất bạc 3 góc nhìn, hậu kiểm luật v9, huấn luyện GLiNER/GoLLIE, bộ chấm mở rộng + bootstrap, gióng hàng song ngữ, làm sạch từ điển, pipeline dịch máy EA-MT (`MT-1..MT-4`) và bộ chấm `M-ETA / EPR / DECR / COMET`. |
+| `scripts/v2/` | Bộ script chạy v2: huấn luyện & suy luận khóa Gate 2 (`train_gliner_v2.py`, `train_gollie_qlora.py`, `infer_locked_g2_*.py`), chấm khóa Gate 2 (`score_g2_official.py`), kiểm định T57 (`t57_human_review.py`, `build_vlsp_eamt_refs.py`), dịch máy EA-MT (`run_eamt_v2.py`, `submit_kaggle_v2_eamt.py`), chấm khóa Gate 3 (`score_gd3_official.py`, `score_m1_case_aug.py`) và đóng gói tái lập (`build_repro_bundle_v2.py`). |
+| `configs/v2/` | Cấu hình khóa v2: `locked_eval_g2.json` (khóa Gate 2 NER), `locked_eval_g3.json` (đóng băng Gate 3 + SHA-256 21 tệp chuẩn), cấu hình chưng cất và huấn luyện GLiNER/GoLLIE. |
+| `tests/` | Kiểm thử đơn vị cho cả v1 (`tests/test_*.py`) và v2 (`tests/v2/test_*.py`), chạy hoàn toàn offline không cần tải mô hình (tự nhận gói T29 ngoài Git nếu đặt `LEGALNER_T29_ZIP` hoặc có sẵn trong `outputs/ban_giao_tai_lap/`). |
 | `data/` và `outputs/` | Dữ liệu VLSP, tệp nhãn và kết quả chạy lưu cục bộ ngoài Git (Git chỉ theo dõi `.gitkeep`). |
 
 ## Cài môi trường
@@ -126,10 +132,61 @@ Nếu muốn kiểm thêm trên Edge/Chrome headless (cần cài `playwright`):
 python scripts/check_demo_viewer_browser.py outputs/demo_viewer/demo_viewer.html outputs/ban_giao_tai_lap/legalner_zero_bundle_20261202.zip outputs/demo_viewer/anh
 ```
 
-## Kiểm thử đơn vị
+## Chạy và tái lập LegalNER-Zero v2 (Gate 2 & Gate 3)
 
-Chạy toàn bộ kiểm thử đơn vị (chỉ dùng thư viện chuẩn Python, không cần tải mô hình; đặt `LEGALNER_T29_ZIP` để chạy thêm 3 kiểm thử trên gói T29 thật):
+Toàn bộ cấu hình khóa và mã băm SHA-256 của 21 tệp đầu ra chính thức được lưu trong `configs/v2/locked_eval_g3.json`. Khi đã giải nén các gói dữ liệu/kết quả vào đúng `outputs/v2/`, có thể chạy lại trực tiếp trên CPU:
+
+1. **Chấm lại bảng điểm NER khóa Gate 2 (8 cấu hình, ablation ngữ cảnh, thực thể > 12 token, kiểm toán biên PAP_NER):**
 
 ```powershell
+$env:PYTHONPATH="src"
+python scripts/v2/score_g2_official.py
+```
+
+2. **Chấm lại phân tích hậu kiểm `M1-case-aug` so với `M1-full` (T59 / T65):**
+
+```powershell
+$env:PYTHONPATH="src"
+python scripts/v2/score_m1_case_aug.py
+```
+
+3. **Kiểm tra lại kết quả rà tay người thật T57 (60 mẫu song ngữ):**
+
+```powershell
+python scripts/v2/t57_human_review.py score --sheet outputs/v2/t57_human_review/phieu_ra_tay_60.csv
+```
+
+4. **Chạy thử `dry-run` pipeline dịch máy EA-MT v2 (`MT-1..MT-4`) hoặc gửi chạy Kaggle GPU:**
+
+```powershell
+$env:PYTHONPATH="src"
+python scripts/v2/run_eamt_v2.py --help
+python scripts/v2/submit_kaggle_v2_eamt.py --dry-run --kernel TEN_TAI_KHOAN/legalner-v2-eamt
+```
+
+5. **Tái lập kế hoạch & chấm chính thức 5 mốc dịch máy Gate 3 (`MT-0..MT-4`):**
+
+```powershell
+$env:PYTHONPATH="src"
+python scripts/v2/score_gd3_official.py plan
+python scripts/v2/score_gd3_official.py score   # cần cài thêm sacrebleu để tính BLEU/chrF++
+```
+
+6. **Đóng gói và kiểm tra gói tái lập v2 (`legalner_zero_v2_bundle.zip`):**
+
+```powershell
+$env:PYTHONPATH="src"
+python scripts/v2/build_repro_bundle_v2.py
+python scripts/v2/build_repro_bundle_v2.py --verify-only outputs/ban_giao_tai_lap/legalner_zero_v2_bundle.zip
+```
+
+Lệnh đóng gói tự động kiểm tra đủ 21 tệp khóa theo SHA-256 trong `configs/v2/locked_eval_g3.json`, kiểm lại CSV rà tay T57, chạy toàn bộ kiểm thử đơn vị v1 + v2 và xuất `SHA256SUMS.txt` cùng `BUNDLE_MANIFEST.json` bên trong tệp `.zip`.
+
+## Kiểm thử đơn vị
+
+Chạy toàn bộ kiểm thử đơn vị v1 và v2 (chỉ dùng thư viện chuẩn Python, không cần tải mô hình; đặt `LEGALNER_T29_ZIP` để chạy thêm 3 kiểm thử trên gói T29 thật):
+
+```powershell
+$env:PYTHONPATH="src"
 python -m unittest discover -s tests -v
 ```
